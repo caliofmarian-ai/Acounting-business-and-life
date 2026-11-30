@@ -20,19 +20,35 @@ const clean=(value,max=600)=>String(value??'').trim().slice(0,max);
 const positive=value=>Number.isFinite(Number(value))&&Number(value)>0;
 const positiveInteger=value=>Number.isInteger(Number(value))&&Number(value)>0;
 
-function instant(value,{dateOnlyEnd=false}={}){
-  if(value instanceof Date){
-    const milliseconds=value.getTime();
-    if(!Number.isFinite(milliseconds))return NaN;
-    const startsAtLocalMidnight=value.getHours()===0&&value.getMinutes()===0&&
-      value.getSeconds()===0&&value.getMilliseconds()===0;
-    return dateOnlyEnd&&startsAtLocalMidnight?milliseconds+86_399_999:milliseconds;
-  }
+function instant(value){
+  if(value instanceof Date)return value.getTime();
   const raw=clean(value,80);
-  if(!raw)return NaN;
-  const normalized=dateOnlyEnd&&/^\d{4}-\d{2}-\d{2}$/.test(raw)
-    ?raw+'T23:59:59.999Z':raw;
-  return new Date(normalized).getTime();
+  return raw?Date.parse(raw):NaN;
+}
+
+// PostgreSQL DATE denotes a Philippines calendar day. node-postgres also
+// represents DATE as a Date at midnight in the Node process's timezone.
+function philippineDayStart(value){
+  let day=value;
+  if(value instanceof Date){
+    const month=String(value.getMonth()+1).padStart(2,'0');
+    const date=String(value.getDate()).padStart(2,'0');
+    day=value.getFullYear()+'-'+month+'-'+date;
+  }
+  if(typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day))return NaN;
+  const utc=Date.parse(day+'T00:00:00Z');
+  if(!Number.isFinite(utc)||new Date(utc).toISOString().slice(0,10)!==day)return NaN;
+  return utc-8*3600000;
+}
+
+// An Admin selects the final valid day. Persist an exclusive instant once.
+// Existing TIMESTAMPTZ values, including midnight, keep their exact instant.
+export function courierApprovalExpiry(value){
+  if(!value)return null;
+  const ms=typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)
+    ?philippineDayStart(value)+86400000:instant(value);
+  if(!Number.isFinite(ms))throw Object.assign(new Error('Invalid Courier eligibility expiry'),{status:400});
+  return new Date(ms).toISOString();
 }
 
 function canonicalVehicle(value){
@@ -57,7 +73,7 @@ function requirement(code,met,detail=''){
 export function courierEligibilityAssessment(profile={},documents=[],{nowMs=Date.now()}={}){
   const status=clean(profile.eligibility_status||'not_requested',30);
   const approvedVehicle=canonicalVehicle(profile.approved_vehicle_class);
-  const eligibilityExpiry=instant(profile.eligibility_expires_at,{dateOnlyEnd:true});
+  const eligibilityExpiry=instant(profile.eligibility_expires_at);
   const reviewTime=instant(profile.eligibility_reviewed_at);
   const policyVersion=clean(profile.eligibility_policy_version,80);
   const operatingCode=clean(profile.operating_psgc_code,20);
@@ -74,8 +90,8 @@ export function courierEligibilityAssessment(profile={},documents=[],{nowMs=Date
     if(!positiveInteger(document.private_evidence_object_id))return false;
     const verifiedAt=instant(document.verified_at);
     if(!positiveInteger(document.verified_by_account_id)||!Number.isFinite(verifiedAt)||verifiedAt>Number(nowMs))return false;
-    const issue=instant(document.issue_date);
-    const expiry=instant(document.expiry_date,{dateOnlyEnd:true});
+    const issue=philippineDayStart(document.issue_date);
+    const expiry=(philippineDayStart(document.expiry_date)+86400000);
     if(!Number.isFinite(issue)||issue>Number(nowMs)||!Number.isFinite(expiry)||
       expiry<=Number(nowMs)||expiry<=issue)return false;
     return Boolean(approvedVehicle)&&canonicalVehicle(document.vehicle_class)===approvedVehicle;
@@ -144,8 +160,8 @@ export function courierEligibilityAssessment(profile={},documents=[],{nowMs=Date
       clean(document.verification_status,30)==='expired'||
       (
         clean(document.verification_status,30)==='verified'&&
-        Number.isFinite(instant(document.expiry_date,{dateOnlyEnd:true}))&&
-        instant(document.expiry_date,{dateOnlyEnd:true})<=Number(nowMs)
+        Number.isFinite((philippineDayStart(document.expiry_date)+86400000))&&
+        (philippineDayStart(document.expiry_date)+86400000)<=Number(nowMs)
       )
     )
   );
@@ -206,7 +222,7 @@ export async function readCourierEligibility(db,accountId,{lock=false,nowMs=Date
   );
   if(!profile.rowCount)return null;
   const documents=await db.query(
-    `SELECT id,account_id,document_type,vehicle_class,reference_number,issue_date,expiry_date,
+    `SELECT id,account_id,document_type,vehicle_class,reference_number,issue_date::text AS issue_date,expiry_date::text AS expiry_date,
             private_evidence_object_id,verification_status,verified_by_account_id,verified_at,
             rejection_reason,created_at,updated_at
        FROM courier_documents WHERE account_id=$1 ORDER BY created_at DESC,id DESC${lock?' FOR UPDATE':''}`,
