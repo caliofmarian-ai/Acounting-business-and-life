@@ -1,5 +1,80 @@
 let marketMe=null,marketWorkspace=null,marketMode='food',currentStore=null,basket=new Map(),merchantStore=null;
 let merchantCatalogSchema=null;
+// Private Catalog/Storefront reads share one workspace and one current owner.
+// The opaque session marker stays in page memory; it is never persisted.
+let merchantMarketGeneration=0,merchantMarketSurface=null,merchantMarketRead=null,merchantMarketContext=null;
+function merchantMarketIdentity(){
+  const state=window.BusinessLifeProfileState;
+  return{accountId:Number(state?.accountId??state?.snapshot?.account?.id),session:window.ABLSession?.csrfToken?.(),
+    surface:state?.surface,role:state?.activeRole,navigationEpoch:state?.navigationEpoch};
+}
+function sameMerchantMarketIdentity(a,b){return Boolean(a&&b&&a.accountId===b.accountId&&a.session===b.session&&a.surface===b.surface&&a.role===b.role&&a.navigationEpoch===b.navigationEpoch)}
+function validMerchantMarketIdentity(owner){return Boolean(mtok()&&owner?.session&&Number.isSafeInteger(owner.accountId)&&owner.accountId>0&&owner.surface==='profile'&&owner.role==='merchant')}
+function merchantMarketBusiness(){
+  const state=window.BusinessLifeAccounting?.getState?.(),id=Number(state?.role==='merchant'?state.activeBusinessId:null);
+  const businesses=window.BusinessLifeProfileState?.snapshot?.businesses;
+  return Number.isSafeInteger(id)&&id>0&&Array.isArray(businesses)&&businesses.some(b=>Number(b.id)===id)?id:null;
+}
+function merchantMarketVisible(){return Boolean(marketWorkspace&&document.getElementById('marketWorkspace')===marketWorkspace&&!marketWorkspace.classList.contains('hidden')&&!document.hidden)}
+function merchantMarketContextCurrent(){
+  const owner=merchantMarketIdentity(),context=merchantMarketContext,selected=merchantMarketBusiness();
+  return Boolean(context&&validMerchantMarketIdentity(owner)&&sameMerchantMarketIdentity(context.owner,owner)
+    &&(selected===null?context.selectedBusinessId===null:context.businessId===null||context.businessId===selected));
+}
+function invalidateMerchantMarket({leave=true,hide=false,resetFilters=false}={}){
+  const wasPrivate=Boolean(merchantMarketSurface);
+  merchantMarketGeneration++;merchantMarketRead=null;merchantStore=null;merchantCatalogSchema=null;
+  if(wasPrivate){stopRetailCatalogScanner();closeCatalogEditor();retailCatalogSelection.clear();if(marketWorkspace)marketWorkspace.innerHTML=''}
+  if(resetFilters)retailCatalogState={q:'',category:'',status:'all',stock:'all',media:'all',collection_id:'',offset:0,limit:50};
+  if(leave){merchantMarketSurface=null;merchantMarketContext=null}
+  if(hide&&wasPrivate)marketWorkspace?.classList.add('hidden');
+}
+function activateMerchantMarket(surface){
+  invalidateMerchantMarket();
+  const owner=merchantMarketIdentity();if(!validMerchantMarketIdentity(owner))return false;
+  const businessId=merchantMarketBusiness();
+  merchantMarketSurface=surface;merchantMarketContext={owner,businessId,selectedBusinessId:businessId};
+  return true;
+}
+function beginMerchantMarketRead(surface){
+  if(merchantMarketSurface!==surface)return null;
+  if(!merchantMarketVisible()||!merchantMarketContextCurrent()){invalidateMerchantMarket({hide:true,resetFilters:true});return null}
+  const request={generation:++merchantMarketGeneration,surface,owner:merchantMarketIdentity(),
+    selectedBusinessId:merchantMarketBusiness(),businessId:merchantMarketContext.businessId,
+    instruction:Object.freeze({...retailCatalogState})};
+  merchantMarketRead=request;merchantStore=null;merchantCatalogSchema=null;
+  return request;
+}
+function merchantMarketReadCurrent(request,businessId=request?.businessId){
+  if(!request||merchantMarketRead!==request||request.generation!==merchantMarketGeneration||request.surface!==merchantMarketSurface)return false;
+  const owner=merchantMarketIdentity(),selected=merchantMarketBusiness();
+  if(!merchantMarketVisible()||!validMerchantMarketIdentity(owner)||!sameMerchantMarketIdentity(request.owner,owner)
+    ||(request.selectedBusinessId!==null&&selected!==request.selectedBusinessId)
+    ||(businessId!=null&&selected!==null&&businessId!==selected)){
+    invalidateMerchantMarket({hide:true,resetFilters:true});return false;
+  }
+  return true;
+}
+function bindMerchantMarketBusiness(request,store){
+  const businessId=Number(store?.business_id);
+  if(!Number.isSafeInteger(businessId)||businessId<1)throw new Error('Choose a Merchant business before opening this workspace.');
+  if(!merchantMarketReadCurrent(request,businessId))return false;
+  request.businessId=businessId;merchantMarketContext.businessId=businessId;return true;
+}
+function reconcileMerchantMarketBusiness(){
+  if(!merchantMarketSurface)return;
+  if(!validMerchantMarketIdentity(merchantMarketIdentity())||!sameMerchantMarketIdentity(merchantMarketContext?.owner,merchantMarketIdentity())){
+    invalidateMerchantMarket({hide:true,resetFilters:true});return;
+  }
+  const selected=merchantMarketBusiness(),context=merchantMarketContext;
+  if(selected===context.selectedBusinessId||selected===context.businessId)return;
+  const surface=merchantMarketSurface,visible=merchantMarketVisible();
+  invalidateMerchantMarket({hide:!visible,resetFilters:true});
+  if(visible&&activateMerchantMarket(surface)){
+    (surface==='catalog'?renderMerchantCatalog():renderMerchantStore()).catch(()=>{});
+  }
+}
+
 let currentStoreCollection='';
 let currentStoreDomain='all';
 let currentFoodSection='';
@@ -43,7 +118,7 @@ function ensureMarket(){
   return true;
 }
 function hideBase(){document.querySelectorAll('#shell > .view').forEach(v=>v.classList.add('hidden'));document.querySelector('.bottomNav')?.classList.add('hidden');document.getElementById('roleHub')?.classList.add('hidden');document.getElementById('ordersWorkspace')?.classList.add('hidden')}
-function closeMarket(){document.getElementById('basketBar')?.classList.add('hidden');closeCheckout();closeProductDetail();closeCatalogEditor();marketWorkspace?.classList.add('hidden');window.BusinessLifeShell?.showActiveWorkspace?.()}
+function closeMarket(){invalidateMerchantMarket();document.getElementById('basketBar')?.classList.add('hidden');closeCheckout();closeProductDetail();closeCatalogEditor();marketWorkspace?.classList.add('hidden');window.BusinessLifeShell?.showActiveWorkspace?.()}
 function marketHeader(title,sub){return `<div class="marketHeader"><button class="marketBack" type="button" data-market-back>‹</button><div class="marketHeaderCopy"><h1>${mh(title)}</h1><p>${mh(sub)}</p></div></div>`}
 function bindBack(){const b=marketWorkspace.querySelector('[data-market-back]');if(b)b.onclick=closeMarket}
 function logo(store,size=''){if(store.logo_data_url)return `<span class="storeLogo ${size}"><img src="${store.logo_data_url}" alt=""></span>`;return `<span class="storeLogo ${size}">${mh((store.store_name||'S').trim()[0]?.toUpperCase()||'S')}</span>`}
@@ -260,9 +335,9 @@ function enhancePublicStorefrontV2(store){
 }
 
 
-async function openMarketplace(domain='food'){ensureMarket();marketMode=domain;basket.clear();currentStore=null;if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}updateBasket();await renderStoreList()}
-async function renderStoreList(){marketWorkspace.innerHTML=marketHeader(marketMode==='food'?'Food Marketplace':'Non-food Marketplace','Local merchants in the Philippines Edition')+`<section class="marketHero"><span>Business & Life • Local marketplace</span><h2>${marketMode==='food'?'Good food, closer to home.':'Useful products from local sellers.'}</h2><p>Browse participating merchants, compare their published offers and place orders directly inside the ecosystem.</p></section><div class="marketFilters"><button class="marketFilter ${marketMode==='food'?'active':''}" data-domain="food">🍲 Food</button><button class="marketFilter ${marketMode==='non_food'?'active':''}" data-domain="non_food">🧺 Non-food</button></div><div id="storeGrid" class="storeGrid"><div class="marketEmpty">Loading merchants…</div></div>`;bindBack();marketWorkspace.querySelectorAll('[data-domain]').forEach(b=>b.onclick=()=>{marketMode=b.dataset.domain;renderStoreList()});try{const stores=await mapi(`/api/marketplace/storefronts?domain=${encodeURIComponent(marketMode)}`);const host=document.getElementById('storeGrid');host.innerHTML=stores.length?stores.map(s=>`<button class="storeCard" type="button" data-store="${s.business_id}">${logo(s)}<span class="storeCardCopy"><strong>${mh(s.store_name)}</strong><p>${mh(s.description||'Local merchant')}</p><span class="storeMeta"><span class="${s.opening_status}">${mh(mnice(s.opening_status))}</span><span>~${Number(s.preparation_eta_minutes)||15} min</span><span>${s.product_count} products</span>${s.min_price!=null?`<span>from ${mphp(s.min_price)}</span>`:''}</span></span><span class="storeOpen">›</span></button>`).join(''):'<div class="marketEmpty">No participating merchants have published a store in this category yet.</div>';host.querySelectorAll('[data-store]').forEach(b=>b.onclick=()=>openStore(Number(b.dataset.store)))}catch(e){document.getElementById('storeGrid').innerHTML=`<div class="marketEmpty">${mh(e.message)}</div>`}}
-async function openStore(businessId){try{
+async function openMarketplace(domain='food'){invalidateMerchantMarket();ensureMarket();marketMode=domain;basket.clear();currentStore=null;if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}updateBasket();await renderStoreList()}
+async function renderStoreList(){invalidateMerchantMarket();marketWorkspace.innerHTML=marketHeader(marketMode==='food'?'Food Marketplace':'Non-food Marketplace','Local merchants in the Philippines Edition')+`<section class="marketHero"><span>Business & Life • Local marketplace</span><h2>${marketMode==='food'?'Good food, closer to home.':'Useful products from local sellers.'}</h2><p>Browse participating merchants, compare their published offers and place orders directly inside the ecosystem.</p></section><div class="marketFilters"><button class="marketFilter ${marketMode==='food'?'active':''}" data-domain="food">🍲 Food</button><button class="marketFilter ${marketMode==='non_food'?'active':''}" data-domain="non_food">🧺 Non-food</button></div><div id="storeGrid" class="storeGrid"><div class="marketEmpty">Loading merchants…</div></div>`;bindBack();marketWorkspace.querySelectorAll('[data-domain]').forEach(b=>b.onclick=()=>{marketMode=b.dataset.domain;renderStoreList()});try{const stores=await mapi(`/api/marketplace/storefronts?domain=${encodeURIComponent(marketMode)}`);const host=document.getElementById('storeGrid');host.innerHTML=stores.length?stores.map(s=>`<button class="storeCard" type="button" data-store="${s.business_id}">${logo(s)}<span class="storeCardCopy"><strong>${mh(s.store_name)}</strong><p>${mh(s.description||'Local merchant')}</p><span class="storeMeta"><span class="${s.opening_status}">${mh(mnice(s.opening_status))}</span><span>~${Number(s.preparation_eta_minutes)||15} min</span><span>${s.product_count} products</span>${s.min_price!=null?`<span>from ${mphp(s.min_price)}</span>`:''}</span></span><span class="storeOpen">›</span></button>`).join(''):'<div class="marketEmpty">No participating merchants have published a store in this category yet.</div>';host.querySelectorAll('[data-store]').forEach(b=>b.onclick=()=>openStore(Number(b.dataset.store)))}catch(e){document.getElementById('storeGrid').innerHTML=`<div class="marketEmpty">${mh(e.message)}</div>`}}
+async function openStore(businessId){invalidateMerchantMarket();try{
   currentStore=await mapi(`/api/marketplace/storefronts/${businessId}`);
   currentStoreCollection='';currentFoodSection='';currentRetailSearch='';currentRetailCategory='';currentRetailFacetValues={};
   currentStoreDomain=storefrontMode(currentStore)==='mixed'?'all':storefrontMode(currentStore);
@@ -823,34 +898,36 @@ async function submitCheckout(e){
 }
 
 function announceMerchantMarketSurface(surface){document.dispatchEvent(new CustomEvent('abl:marketplace-merchant-surface',{detail:{surface}}))}
-async function openMerchantStore(){ensureMarket();if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}document.getElementById('basketBar').classList.add('hidden');announceMerchantMarketSurface('storefront');await renderMerchantStore()}
-async function openMerchantCatalog(){ensureMarket();if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}document.getElementById('basketBar').classList.add('hidden');announceMerchantMarketSurface('catalog');await renderMerchantCatalog()}
-async function renderMerchantStore(){marketWorkspace.innerHTML=marketHeader('Storefront','Public shop settings only')+'<div class="marketEmpty">Loading storefront settings…</div>';bindBack();try{merchantStore=await mapi('/api/merchant/storefront?include_products=false');marketWorkspace.innerHTML=marketHeader('Storefront','How your shop appears and operates for customers')+merchantReadinessForm(merchantStore)+storeForm(merchantStore)+`<section class="merchantStoreCard catalogBoundaryNote"><strong>Products are managed in Catalog</strong><p>Add, import, publish, hide and manage product images from Catalog. Storefront contains only store-level settings.</p><button type="button" class="importProducts" id="openCatalogFromStorefront">Open Catalog</button></section>`;bindBack();bindMerchantReadiness(merchantStore);upgradeStorefrontFormV2(merchantStore);bindStoreForm();bindStorefrontV2Controls(merchantStore);document.getElementById('openCatalogFromStorefront')?.addEventListener('click',openMerchantCatalog)}catch(e){marketWorkspace.innerHTML=marketHeader('Storefront','Marketplace settings')+`<div class="marketEmpty">${mh(e.message)}</div>`;bindBack()}}
-function retailCatalogQuery(){
+async function openMerchantStore(){if(!validMerchantMarketIdentity(merchantMarketIdentity()))return;ensureMarket();if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}document.getElementById('basketBar').classList.add('hidden');if(!activateMerchantMarket('storefront'))return;announceMerchantMarketSurface('storefront');await renderMerchantStore()}
+async function openMerchantCatalog(){if(!validMerchantMarketIdentity(merchantMarketIdentity()))return;ensureMarket();if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}document.getElementById('basketBar').classList.add('hidden');if(!activateMerchantMarket('catalog'))return;announceMerchantMarketSurface('catalog');await renderMerchantCatalog()}
+async function renderMerchantStore(){const request=beginMerchantMarketRead('storefront');if(!request)return;marketWorkspace.innerHTML=marketHeader('Storefront','Public shop settings only')+'<div class="marketEmpty">Loading storefront settings…</div>';bindBack();try{const store=await mapi('/api/merchant/storefront?include_products=false');if(!bindMerchantMarketBusiness(request,store))return;merchantStore=store;marketWorkspace.innerHTML=marketHeader('Storefront','How your shop appears and operates for customers')+merchantReadinessForm(merchantStore)+storeForm(merchantStore)+`<section class="merchantStoreCard catalogBoundaryNote"><strong>Products are managed in Catalog</strong><p>Add, import, publish, hide and manage product images from Catalog. Storefront contains only store-level settings.</p><button type="button" class="importProducts" id="openCatalogFromStorefront">Open Catalog</button></section>`;bindBack();bindMerchantReadiness(merchantStore);upgradeStorefrontFormV2(merchantStore);bindStoreForm();bindStorefrontV2Controls(merchantStore);document.getElementById('openCatalogFromStorefront')?.addEventListener('click',openMerchantCatalog)}catch(e){if(!merchantMarketReadCurrent(request))return;marketWorkspace.innerHTML=marketHeader('Storefront','Marketplace settings')+`<div class="marketEmpty">${mh(e.message)}</div>`;bindBack()}}
+function retailCatalogQuery(store=merchantStore,instruction=retailCatalogState){
   const p=new URLSearchParams();
-  p.set('business_id',String(Number(merchantStore?.business_id||0)));
+  p.set('business_id',String(Number(store?.business_id||0)));
   for(const key of ['q','category','status','stock','media','collection_id']){
-    const value=retailCatalogState[key];
+    const value=instruction[key];
     if(value&&value!=='all')p.set(key,String(value));
   }
-  p.set('offset',String(Math.max(0,Number(retailCatalogState.offset)||0)));
-  p.set('limit',String(Math.max(1,Number(retailCatalogState.limit)||50)));
+  p.set('offset',String(Math.max(0,Number(instruction.offset)||0)));
+  p.set('limit',String(Math.max(1,Number(instruction.limit)||50)));
   return p.toString();
 }
 async function renderMerchantCatalog(){
+  const request=beginMerchantMarketRead('catalog');if(!request)return;
   stopRetailCatalogScanner();
   marketWorkspace.innerHTML=marketHeader('Catalog','Create and manage what customers can buy')+'<div class="marketEmpty">Loading Catalog…</div>';
   bindBack();
   try{
     const [store,inventory]=await Promise.all([mapi('/api/merchant/storefront?product_domain=food'),mapi('/api/inventory')]);
-    merchantStore=store;
+    if(!bindMerchantMarketBusiness(request,store))return;
     const [retailPage,collections,schema,summary]=await Promise.all([
-      mapi('/api/merchant/catalog-v3/items?'+retailCatalogQuery()),
+      mapi('/api/merchant/catalog-v3/items?'+retailCatalogQuery(store,request.instruction)),
       mapi('/api/merchant/catalog-v3/collections?business_id='+encodeURIComponent(Number(store.business_id))),
       mapi('/api/merchant/catalog-v3/schema?business_id='+encodeURIComponent(Number(store.business_id))),
       mapi('/api/merchant/catalog-v3/summary?business_id='+encodeURIComponent(Number(store.business_id)))
     ]);
-    merchantCatalogSchema=schema;
+    if(!merchantMarketReadCurrent(request))return;
+    merchantStore=store;merchantCatalogSchema=schema;
     const catalogSummary=`<section class="merchantStoreCard catalogProjectionSummary"><h2>Catalog summary</h2><p><strong>${Number(summary.all_products||0)} total Merchant products</strong> · ${Number(summary.food_products||0)} Food · ${Number(summary.retail_products||0)} Retail · ${Number(summary.published_products||0)} published · ${Number(summary.private_products||0)} private · ${Number(summary.archived_products||0)} archived.</p><small>Published means product-level publication only. Public discovery still also requires an active storefront and commerce readiness.</small></section>`;
     marketWorkspace.innerHTML=
       marketHeader('Catalog','Food menus and Retail products share one Catalog engine')+
@@ -864,6 +941,7 @@ async function renderMerchantCatalog(){
     bindRetailMerchandising(retailPage,collections||[],inventory||[]);
     bindCatalog();
   }catch(e){
+    if(!merchantMarketReadCurrent(request))return;
     marketWorkspace.innerHTML=marketHeader('Catalog','Product management')+`<div class="marketEmpty">${mh(e.message)}</div>`;
     bindBack();
   }
@@ -1566,11 +1644,31 @@ function bindCatalog(){
   marketWorkspace.querySelectorAll('[data-approve-image]').forEach(b=>b.onclick=async()=>{try{await mapi(`/api/merchant/storefront/products/${Number(b.dataset.approveImage)}/images/${Number(b.dataset.mediaId)}/approve`,{method:'POST',body:JSON.stringify({primary:true})});mtoast('Image approved as primary.');await renderMerchantCatalog()}catch(e){mtoast(e.message)}});
   marketWorkspace.querySelectorAll('[data-archive-image]').forEach(b=>b.onclick=async()=>{try{await mapi(`/api/merchant/storefront/products/${Number(b.dataset.archiveImage)}/images/${Number(b.dataset.mediaId)}/archive`,{method:'POST',body:'{}'});mtoast('Image draft discarded.');await renderMerchantCatalog()}catch(e){mtoast(e.message)}});
 }
-function showPlatformStore(){ensureMarket();hideBase();marketWorkspace.classList.remove('hidden');document.getElementById('basketBar').classList.add('hidden');marketWorkspace.innerHTML=marketHeader('Platform Store','Business & Life — Philippines')+`<section class="platformStoreNotice"><h2>Philippines Platform Store</h2><p>This destination is reserved for the separate Philippines Shopify store owned by the platform. It will not reuse products, collections or pricing from Ireland. The catalog stays empty until verified Philippines-local products and the dedicated Shopify store are configured.</p></section>`;bindBack()}
+function showPlatformStore(){invalidateMerchantMarket();ensureMarket();hideBase();marketWorkspace.classList.remove('hidden');document.getElementById('basketBar').classList.add('hidden');marketWorkspace.innerHTML=marketHeader('Platform Store','Business & Life — Philippines')+`<section class="platformStoreNotice"><h2>Philippines Platform Store</h2><p>This destination is reserved for the separate Philippines Shopify store owned by the platform. It will not reuse products, collections or pricing from Ireland. The catalog stays empty until verified Philippines-local products and the dedicated Shopify store are configured.</p></section>`;bindBack()}
 
 function applyMarketState(detail){const state=detail?.snapshot?detail:window.BusinessLifeProfileState;if(state?.snapshot)marketMe=state.snapshot}
 async function decorateMarket(detail){if(!ensureMarket()||!mtok())return;const state=detail?.snapshot?detail:window.BusinessLifeProfileState;applyMarketState(state);if(!marketMe)return;const role=state?.surface==='profile'?state.activeRole:null;const hub=document.getElementById('roleHub');if(hub&&role==='customer'){const tiles=[...hub.querySelectorAll('[data-hub-feature="Marketplace"]')];if(tiles[0])tiles[0].onclick=()=>openMarketplace('food');if(tiles[1])tiles[1].onclick=()=>openMarketplace('non_food');const platform=hub.querySelector('[data-hub-feature="Platform Store"]');if(platform)platform.onclick=showPlatformStore}}
-function observeMarket(){document.addEventListener('abl:profile-state',e=>decorateMarket(e.detail).catch(()=>{}),{passive:true})}
+function observeMarket(){
+  document.addEventListener('abl:profile-state',e=>{
+    if(merchantMarketSurface&&!merchantMarketContextCurrent())invalidateMerchantMarket({hide:true,resetFilters:true});
+    decorateMarket(e.detail).catch(()=>{});
+  },{passive:true});
+  document.addEventListener('abl:feature-workspace',e=>{
+    if(merchantMarketSurface)invalidateMerchantMarket({hide:e.detail?.workspaceId!=='marketWorkspace'});
+  },{passive:true});
+  document.addEventListener('abl:business-workspace-changed',reconcileMerchantMarketBusiness,{passive:true});
+  document.addEventListener('abl:merchant-today-data',reconcileMerchantMarketBusiness,{passive:true});
+  document.addEventListener('abl:auth-expired',()=>{invalidateMerchantMarket({hide:true,resetFilters:true});marketMe=null},{passive:true});
+  document.addEventListener('visibilitychange',()=>{
+    if(!merchantMarketSurface)return;
+    if(document.hidden){invalidateMerchantMarket({leave:false});return}
+    if(!merchantMarketVisible()||!merchantMarketContextCurrent()){invalidateMerchantMarket({hide:true,resetFilters:true});return}
+    (merchantMarketSurface==='catalog'?renderMerchantCatalog():renderMerchantStore()).catch(()=>{});
+  },{passive:true});
+  if(typeof MutationObserver==='function'&&marketWorkspace)new MutationObserver(()=>{
+    if(merchantMarketSurface&&marketWorkspace.classList.contains('hidden'))invalidateMerchantMarket();
+  }).observe(marketWorkspace,{attributes:true,attributeFilter:['class']});
+}
 async function boot(){ensureMarket();observeMarket();await decorateMarket(window.BusinessLifeProfileState)}
 window.BusinessLifeMarketplace=Object.freeze({openMerchantStore,openMerchantCatalog,openMarketplace,showPlatformStore,renderPublicStoreMap});
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
