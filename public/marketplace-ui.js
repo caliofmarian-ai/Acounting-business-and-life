@@ -25,9 +25,10 @@ function resetMerchantMarketFilters(){
   retailCatalogState={q:'',category:'',status:'all',stock:'all',media:'all',collection_id:'',offset:0,limit:50};
   merchantMarketFilterContext=null;
 }
+function sameMerchantMarketFilterOwner(a,b){return Boolean(a&&b&&a.accountId===b.accountId&&a.session===b.session&&a.surface===b.surface&&a.role===b.role)}
 function reconcileMerchantMarketFilters(){
   const owner=merchantMarketIdentity(),context=merchantMarketFilterContext;
-  if(context&&(!validMerchantMarketIdentity(owner)||!sameMerchantMarketIdentity(context.owner,owner)||context.businessId!==merchantMarketBusiness()))resetMerchantMarketFilters();
+  if(context&&(!validMerchantMarketIdentity(owner)||!sameMerchantMarketFilterOwner(context.owner,owner)||context.businessId!==merchantMarketBusiness()))resetMerchantMarketFilters();
 }
 function invalidateMerchantMarket({leave=true,hide=false,resetFilters=false}={}){
   const wasPrivate=Boolean(merchantMarketSurface);
