@@ -432,7 +432,9 @@ async function enablePush(){
     const cfg=await api('/api/notifications/push/config');if(!cfg.enabled||!cfg.public_key)throw new Error('Web Push is not configured on this environment yet.');
     if(!('serviceWorker'in navigator)||!('PushManager'in window))throw new Error('Web Push is not supported by this browser.');
     const permission=await Notification.requestPermission();if(permission!=='granted')throw new Error('Notification permission was not granted.');
-    const reg=await navigator.serviceWorker.register('/notifications-sw.js',{scope:'/'});
+    const worker=cfg.worker_script==='/sw.js'?'/sw.js':'/notifications-sw.js';
+    await navigator.serviceWorker.register(worker,{scope:'/',updateViaCache:'none'});
+    const reg=await navigator.serviceWorker.ready;
     let sub=await reg.pushManager.getSubscription();if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlBase64ToUint8Array(cfg.public_key)});
     await api('/api/notifications/push/subscribe',{method:'POST',body:JSON.stringify(sub.toJSON())});
     toast('Web Push enabled on this device.');
