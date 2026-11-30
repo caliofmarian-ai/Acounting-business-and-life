@@ -1,3 +1,4 @@
+import {isVoiceTopup,topupForIntent,fundTopup} from './merchant-voice-credit.js';
 import crypto from 'node:crypto';
 import { registerProviderEvent, paymentIntentDetail, serviceJobPaymentSummary, sanitizeProviderPayload } from './payment-core.js';
 import {reserveOrderStock,reservationExpiryForOrder} from './order-stock-reservation.js';
@@ -229,6 +230,14 @@ export async function resolvePayMongoCheckoutDescriptor(pool,{intentPublicId,acc
   const i=iq.rows[0];
   if(Number(i.payer_account_id)!==Number(accountId))throw Object.assign(new Error('Payment intent belongs to another payer'),{status:403});
 
+  if(isVoiceTopup(i)){
+    const row=await topupForIntent(pool,i);
+    if(row.mode!==payMongoRuntimeConfig().mode)throw Object.assign(new Error('Voice credit checkout mode changed.'),{status:409});
+    return {intent:i,source_type:'external',source_id:Number(row.id),payer_account_id:Number(i.payer_account_id),
+      currency_code:'PHP',amount:Number(i.amount),line_item_name:'Merchant voice credit',reference_number:i.public_id,
+      metadata:{bl_payment_intent_public_id:i.public_id,bl_source_type:'external',bl_source_id:String(row.id),bl_business_id:String(i.business_id)},
+      context:{business_id:Number(i.business_id)}};
+  }
   if(i.source_type==='order'){
     const oq=await pool.query(
       "SELECT o.order_number,o.customer_account_id,o.business_id,o.currency_code,o.outstanding_amount,b.name business_name FROM orders o JOIN businesses b ON b.id=o.business_id WHERE o.id=$1",
@@ -490,6 +499,7 @@ async function confirmServiceJobPayMongoSourcePayment(client,{intent,providerPay
 }
 
 export async function confirmPayMongoSourcePayment(client,args){
+  if(isVoiceTopup(args?.intent))return fundTopup(client,args);
   const sourceType=clean(args?.intent?.source_type,60);
   if(sourceType==='order')return confirmOrderPayMongoSourcePayment(client,args);
   if(sourceType==='service_job')return confirmServiceJobPayMongoSourcePayment(client,args);
@@ -548,7 +558,7 @@ export async function processPayMongoWebhook(pool,{rawBody,signatureHeader}){
       return{ok:false,manual_review:true,reason:'checkout_session_mismatch'};
     }
 
-    const sourceResult=await confirmPayMongoSourcePayment(client,{intent:i,providerPaymentId,providerMethod});
+    const sourceResult=await confirmPayMongoSourcePayment(client,{intent:i,providerPaymentId,providerMethod,sessionId,mode:sig.mode});
     if(sourceResult?.hold){
       await client.query(
         "UPDATE provider_events SET processing_status='manual_review',error_code=$1,processed_at=NOW() WHERE id=$2",

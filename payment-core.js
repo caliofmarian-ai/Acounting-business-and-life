@@ -1,3 +1,4 @@
+import {isVoiceTopup,checkVoiceRefund} from './merchant-voice-credit.js';
 import crypto from 'node:crypto';
 import {resolveAcceptedServiceJobPayable} from './local-services-pricing-core.js';
 
@@ -613,7 +614,7 @@ export async function createRefundRequest(pool,{intentId,amount,reason='',reques
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('refund:' || $1::text, 0))",[requestKey]);
     const locked=await client.query(
-      'SELECT id,amount,currency_code,status FROM payment_intents WHERE id::text=$1 OR public_id=$1 FOR UPDATE',
+      'SELECT id,amount,currency_code,status,public_id,idempotency_key,source_type,source_id,business_id,payer_account_id FROM payment_intents WHERE id::text=$1 OR public_id=$1 FOR UPDATE',
       [String(intentId)]
     );
     const i=locked.rows[0];
@@ -645,6 +646,7 @@ export async function createRefundRequest(pool,{intentId,amount,reason='',reques
       "SELECT COALESCE(SUM(amount),0) total FROM refunds WHERE payment_intent_id=$1 AND status IN ('processing','succeeded','requested','manual_review')",
       [i.id]
     );
+    if(isVoiceTopup(i))await checkVoiceRefund(client,i,amtCents);
     const remainingCents=refundCents(i.amount)-refundCents(done.rows[0].total);
     if(remainingCents<0n||amtCents>remainingCents)
       throw Object.assign(new Error('Refund amount exceeds refundable balance'),{status:409});

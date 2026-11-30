@@ -7,7 +7,22 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
   const provider=panel.querySelector('[data-provider]'),connectionArea=panel.querySelector('[data-connection]');
   const form=panel.querySelector('[data-connect]'),disconnect=panel.querySelector('[data-disconnect]');
   const billing=panel.querySelector('[data-billing]'),connectionName=panel.querySelector('[data-connection-name]');
-  let connection=null,platformEnabled=false,ownedAvailable=false,saving=false;
+  const wallet=panel.querySelector('[data-credit-summary]'),topup=panel.querySelector('[data-topup]');
+  let connection=null,platformEnabled=false,ownedAvailable=false,saving=false,credit=null,offer=null,grant=false,quoteKey=null;
+  const dollars=n=>new Intl.NumberFormat('en-PH',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:6}).format(n);
+  function refreshCredit(){
+    if(!wallet||!credit)return;
+    wallet.hidden=external();
+    panel.querySelector('[data-balance]').textContent='Available voice credit: '+dollars(credit.balance_usd)+
+      (credit.held_usd?' · Reserved: '+dollars(credit.held_usd):'');
+    panel.querySelector('[data-cost]').textContent=credit.last_call_usd==null?'':('Last platform call: '+dollars(credit.last_call_usd)+' confirmed'+(credit.last_call_pending?' · Additional usage pending':''));
+    topup.hidden=!offer;topup.querySelector('button').disabled=saving||!!run;
+    if(offer){
+      const pesos=Number(topup.elements.pesos.value);
+      panel.querySelector('[data-exchange]').textContent='Prepaid credit at PHP '+(offer.fxMicros/1e6)+' per USD. '+
+        (pesos>=1?'Credit for this amount: '+dollars(Math.floor(pesos*1e15/offer.fxMicros)/1e9)+'. ':'')+'PayMongo confirms payment before credit becomes available.';
+    }
+  }
   const external=()=>provider?.value==='elevenlabs';
   const callable=()=>external()?Boolean(ownedAvailable && connection):platformEnabled;
   const refresh=()=>{
@@ -18,10 +33,14 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
     connectionArea.hidden=!own;
     billing.textContent=own
       ? 'Starting a call shares microphone audio, product names and order details with your ElevenLabs agent. ElevenLabs bills your account under your plan. Business & Life credits used: 0.'
-      : (platformEnabled?'Starting a call shares microphone audio, product names and order details with OpenAI.':'Business & Life calling is currently unavailable. You can connect your own agent or enter the order below.');
+      : (grant?'Isolated Preview funded call. Microphone audio, product names and order details go to OpenAI.':
+        'OpenAI processes microphone audio, product names and order details. Your business pays the measured model usage from its prepaid balance.'+
+        (credit?' Up to '+dollars(credit.minimum_usd)+' is reserved per response until usage is confirmed.':'')+
+        (!platformEnabled&&!offer?' Top-ups are currently unavailable. You can connect your own agent or enter the order below.':''));
     connectionName.textContent=connection?'Connected to '+connection.agent_name:ownedAvailable?'Connect your private ElevenLabs agent for this business.':'Agent connections are temporarily unavailable.';
     form.hidden=!!connection||!ownedAvailable;
     form.querySelector('button').disabled=saving;
+    refreshCredit();
     disconnect.hidden=!connection;
     disconnect.disabled=saving||!!run;
   };
@@ -40,6 +59,7 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
     for (const clip of active.clips) { try { clip.stop(); } catch {} }
     active.clips.clear(); active.next=0;
   }
+  let sync=0;
   function hangup(words) {
     lifetime++;
     const active=run; run=null;
@@ -54,6 +74,7 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
     }
     stop.hidden=true; mute.hidden=true; button.disabled=false;refresh();
     if(words)message(words);
+    if(active && !external() && panel.isConnected && current())void loadStatus(false);
   }
   const visible = () => panel.isConnected && !document.hidden && current();
   async function start() {
@@ -172,12 +193,40 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
     disconnect.onclick=()=>void changeConnection('disconnect');
     provider.onchange=()=>{hangup();clearDraft();form.reset();message('');refresh();};
   }
-  void api(path+'?business_id='+businessId).then(data=>{
-    if(!panel.isConnected||!current()||(!data.eligible&&!data.enabled))return;
-    platformEnabled=data.enabled===true;ownedAvailable=data.owned_available===true;connection=data.connection||null;
-    if(provider && connection)provider.value='elevenlabs';
-    refresh();if(!provider)button.disabled=!platformEnabled;
-    panel.hidden=false;
-  }).catch(()=>{});
+  async function loadStatus(selectInitial){
+    const sequence=++sync;
+    try{
+      const data=await api(path+'?business_id='+businessId);
+      if(sequence!==sync||!panel.isConnected||!current()||(!data.eligible&&!data.enabled))return;
+      platformEnabled=data.enabled===true;ownedAvailable=data.owned_available===true;connection=data.connection||null;
+      credit=data.credit||null;offer=data.offer||null;grant=data.preview_grant===true;
+      if(selectInitial&&provider&&connection)provider.value='elevenlabs';
+      refresh();if(!provider)button.disabled=!platformEnabled;
+      panel.hidden=false;
+    }catch{}
+  }
+  if(topup){
+    topup.oninput=()=>{quoteKey=null;refreshCredit();};
+    topup.onsubmit=async e=>{
+      e.preventDefault();
+      if(saving||run||external()||!offer||!visible())return;
+      const amount=Math.round(Number(topup.elements.pesos.value)*100);
+      if(!Number.isInteger(amount)||amount<100||amount>10000000)return;
+      quoteKey??=crypto.randomUUID();saving=true;refresh();
+      try{
+        const data=await api(path+'/credit',{method:'POST',body:JSON.stringify({business_id:businessId,amount_centavos:amount,
+          request_key:quoteKey,fx_micros:offer.fxMicros})});
+        if(!visible())return;
+        const checkout=await api('/api/payments/paymongo/checkout/'+encodeURIComponent(data.intent),{method:'POST',body:'{}'});
+        if(!visible())return;
+        if(checkout.already_paid){quoteKey=null;await loadStatus(false);message('Payment confirmed. Your balance has been refreshed.');return;}
+        const url=new URL(checkout.checkout_url);
+        if(url.origin!=='https://checkout.paymongo.com')throw Error('Checkout is unavailable.');
+        window.location.assign(url.href);
+      }catch(error){if(visible())message(error.message||'Checkout unavailable.');}
+      finally{saving=false;refresh();}
+    };
+  }
+  void loadStatus(true);
   return dispose;
 }

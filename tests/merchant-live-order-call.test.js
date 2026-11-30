@@ -16,11 +16,11 @@ function pair(overrides={}){
   up.emit('open');up.event({type:'session.updated'});
   return {client,up};
 }
-test('only the configured merchant and funded pilot can open a call, reservation survives disconnect',async()=>{
-  const config={OPENAI_API_KEY:'test',ORDER_LIVE_CALL_PILOT:'qa-one',ORDER_LIVE_CALL_BUSINESS_ID:'2'};
-  assert.equal(livePilot(config,2),'qa-one');
-  for(const id of [1,0,NaN,'2'])assert.equal(livePilot(config,id),null);
-  assert.equal(livePilot({...config,OPENAI_API_KEY:''},2),null);
+test('only an explicitly funded isolated Preview can open the QA pilot; reservations survive disconnect',async()=>{
+  const config={OPENAI_API_KEY:'test',ORDER_LIVE_CALL_PILOT:'qa-one',ORDER_LIVE_CALL_QA_ENABLED:'1',APP_ENV:'qa',RAILWAY_SERVICE_NAME:'accounting-preview'};
+  assert.equal(livePilot(config),'qa-one');
+  for(const override of [{RAILWAY_SERVICE_NAME:'accounting-business-life'},{APP_ENV:'production'},{ORDER_LIVE_CALL_QA_ENABLED:''},{OPENAI_API_KEY:''}])
+    assert.equal(livePilot({...config,...override}),null);
   const calls=new Set(),db={async query(sql,params){if(!params)return{};assert.match(sql,/ON CONFLICT DO NOTHING/);const spent=calls.has(params[0]);calls.add(params[0]);return{rowCount:spent?0:1,rows:spent?[]:[{started:'test'}]};}};
   const attempts=await Promise.allSettled([reserveLivePilot(db,'qa-one'),reserveLivePilot(db,'qa-one')]);
   assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);

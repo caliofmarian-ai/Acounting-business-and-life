@@ -121,7 +121,7 @@ test('confirmation dispatcher holds unsupported sources without touching a domai
 
 test('webhook dispatch uses canonical DB payment_intent source, not provider metadata as authority',()=>{
   assert.match(adapter,/const iq=await client\.query\("SELECT \* FROM payment_intents WHERE id=\$1 FOR UPDATE"/);
-  assert.match(adapter,/confirmPayMongoSourcePayment\(client,\{intent:i,providerPaymentId,providerMethod\}\)/);
+  assert.match(adapter,/confirmPayMongoSourcePayment\(client,\{intent:i,providerPaymentId,providerMethod,sessionId,mode:sig\.mode\}\)/);
   assert.match(adapter,/source_type:i\.source_type/);
   assert.doesNotMatch(adapter,/confirmPayMongoSourcePayment\([^)]*meta\.bl_source_type/);
 });
