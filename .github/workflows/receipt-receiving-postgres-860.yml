@@ -1,0 +1,79 @@
+name: Receipt Receiving PostgreSQL 860
+
+on:
+  pull_request:
+    paths:
+      - 'receipt-receiving-core-860.js'
+      - 'receipt-receiving-routes-860.js'
+      - 'inventory-purchase-transaction.js'
+      - 'receipt-intelligence-routes.js'
+      - 'receipt-receiving-preflight.js'
+      - 'server-business-accounting.js'
+      - 'public/receipt-receiving-ui.js'
+      - 'public/receipt-intelligence-ui.js'
+      - 'qa-receipt-receiving-860.js'
+      - 'tests/receipt-receiving-core-860.test.js'
+      - 'tests/qa-receipt-receiving-860.test.js'
+      - 'scripts/receipt-receiving-postgres-860.mjs'
+      - '.github/workflows/receipt-receiving-postgres-860.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'receipt-receiving-core-860.js'
+      - 'receipt-receiving-routes-860.js'
+      - 'inventory-purchase-transaction.js'
+      - 'receipt-intelligence-routes.js'
+      - 'receipt-receiving-preflight.js'
+      - 'server-business-accounting.js'
+      - 'public/receipt-receiving-ui.js'
+      - 'public/receipt-intelligence-ui.js'
+      - 'qa-receipt-receiving-860.js'
+      - 'tests/receipt-receiving-core-860.test.js'
+      - 'tests/qa-receipt-receiving-860.test.js'
+      - 'scripts/receipt-receiving-postgres-860.mjs'
+      - '.github/workflows/receipt-receiving-postgres-860.yml'
+
+permissions:
+  contents: read
+jobs:
+  receipt-receiving:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: abl_receipt_receiving_860_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d abl_receipt_receiving_860_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: abl_receipt_receiving_860_ci
+      NODE_ENV: test
+      ABL_RECEIPT_RECEIVING_CI: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Assert literal checkout revision
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - name: Exact-head receiving unit and QA contracts
+        run: node --test tests/receipt-receiving-core-860.test.js tests/qa-receipt-receiving-860.test.js
+      - name: Real authenticated HTTP and PostgreSQL atomic receipt receiving
+        run: node scripts/receipt-receiving-postgres-860.mjs

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 const server=readFileSync(new URL('../server-business-accounting.js',import.meta.url),'utf8');
+const purchase=readFileSync(new URL('../inventory-purchase-transaction.js',import.meta.url),'utf8');
 const supplier=readFileSync(new URL('../server-supplier-commercial-v3.js',import.meta.url),'utf8');
 const supplierDomain=readFileSync(new URL('../server-supplier-domain-v2.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
@@ -21,15 +22,18 @@ test('Inventory schema stores storage condition area location and segregation',(
 test('purchase and maintenance routes validate storage before saving',()=>{
   assert.match(server,/requireValidInventoryStorage\(/);
   assert.match(server,/app\.put\('\/api\/inventory\/:id\/storage'/);
-  assert.match(server,/storage_condition=\$6/);
-  assert.match(server,/storage_area_type=\$7/);
+  assert.match(server,/writeInventoryPurchase\(client,\{\s*businessId:ctx\.business\.id,accountId:ctx\.me\.account\.id,prepared\s*\}\)/);
+  assert.match(purchase,/requireValidInventoryStorage\(/);
+  assert.match(purchase,/storage_condition=\$6/);
+  assert.match(purchase,/storage_area_type=\$7/);
 });
 
 test('new purchase lots inherit a storage snapshot from the Inventory item',()=>{
-  assert.match(server,/storage_condition_snapshot,storage_area_type_snapshot,storage_location_label_snapshot,storage_segregated_snapshot/);
-  assert.match(server,/inventoryRow\.storage_condition/);
-  assert.match(server,/inventoryRow\.storage_area_type/);
-  assert.match(server,/inventoryRow\.storage_segregated/);
+  assert.match(purchase,/storage_condition_snapshot,storage_area_type_snapshot,storage_location_label_snapshot,storage_segregated_snapshot/);
+  assert.match(purchase,/const lotStorage=destinationLocation\?\{[\s\S]*?\}:inventoryRow/);
+  assert.match(purchase,/lotStorage\.storage_condition/);
+  assert.match(purchase,/lotStorage\.storage_area_type/);
+  assert.match(purchase,/lotStorage\.storage_segregated/);
 });
 
 test('Supplier receiving validates linked Inventory storage and snapshots it on the canonical lot',()=>{
