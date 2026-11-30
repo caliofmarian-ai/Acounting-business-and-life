@@ -56,11 +56,15 @@ function resolveProduct(name,index){
   phpCents(product.selling_price);
   return product;
 }
+export function voiceOrderVariantLabel(variant){
+  const options=(variant.option_values||[]).map(option=>option.value_label).filter(Boolean);
+  return limitedString(options.join(' / ')||variant.name||variant.variant_key,100);
+}
 function resolveVariant(product,hint){
   const label=searchKey(hint);
   if(!product.variant_mode){
     if(label)throw fail('VARIANT_INVALID',`${product.name} does not have variants.`);
-    return{variant_id:null,variant_delta_centavos:0};
+    return{variant_id:null,variant_name:'',variant_delta_centavos:0};
   }
   if(!label)throw fail('VARIANT_REQUIRED',`Which variant of ${product.name} should I add?`);
   const variants=Array.isArray(product.variants)?product.variants:[];
@@ -74,27 +78,33 @@ function resolveVariant(product,hint){
   if(!int(v.id)||v.active===false||v.in_stock===false)throw fail('VARIANT_UNAVAILABLE',`That variant of ${product.name} is unavailable.`);
   // Price overrides are an exact Catalog projection; no AI-supplied prices.
   const effective=v.price_override==null?product.selling_price:v.price_override;
-  return{variant_id:Number(v.id),variant_delta_centavos:phpCents(effective)-phpCents(product.selling_price)};
+  return{variant_id:Number(v.id),variant_name:voiceOrderVariantLabel(v),variant_delta_centavos:phpCents(effective)-phpCents(product.selling_price)};
 }
-function resolveModifiers(product,names){
+function selectedModifiers(product,names){
   if(!Array.isArray(names)||names.length>20||names.some(n=>typeof n!=='string'))throw fail('MODIFIER_INVALID','Check the selected product options.');
   const groups=Array.isArray(product.modifier_groups)?product.modifier_groups:[];
-  const selected=[],counts=new Map();
+  const selected=[];
   for(const name of names){
     const key=searchKey(name);
     const hits=groups.flatMap(g=>(g.options||[]).filter(o=>o.active!==false&&searchKey(o.name)===key).map(o=>({group:g,option:o})));
     if(hits.length!==1)throw fail(hits.length?'MODIFIER_AMBIGUOUS':'MODIFIER_UNKNOWN',`Please specify the exact option “${limitedString(name,70)}” for ${product.name}.`);
     const hit=hits[0];
     if(!int(hit.option.id)||selected.some(o=>o.id===Number(hit.option.id)))throw fail('MODIFIER_DUPLICATE','Choose each product option only once.');
-    selected.push({id:Number(hit.option.id),group:hit.group,price_delta_centavos:phpCents(hit.option.price_delta??0)});
-    counts.set(hit.group.id,(counts.get(hit.group.id)||0)+1);
+    selected.push({id:Number(hit.option.id),name:limitedString(hit.option.name,100),group:hit.group,price_delta_centavos:phpCents(hit.option.price_delta??0)});
   }
-  for(const g of groups){
+  return selected;
+}
+function resolveModifiers(product,names){
+  const selected=selectedModifiers(product,names);
+  const counts=new Map();
+  for(const {group} of selected)counts.set(group.id,(counts.get(group.id)||0)+1);
+  for(const g of Array.isArray(product.modifier_groups)?product.modifier_groups:[]){
     const min=Number(g.min_select),max=Number(g.max_select),n=counts.get(g.id)||0;
     if(!Number.isInteger(min)||!Number.isInteger(max)||min<0||max<min)throw fail('MODIFIER_GROUP_INVALID','Catalog product options are not configured correctly.');
     if(n<min||n>max)throw fail('MODIFIER_SELECTION_REQUIRED',`${product.name}: ${g.name} requires ${min===max?min:`${min}–${max}`} choice(s).`);
   }
-  return{modifier_option_ids:selected.map(o=>o.id).sort((a,b)=>a-b),modifier_delta_centavos:selected.reduce((s,o)=>s+o.price_delta_centavos,0)};
+  selected.sort((a,b)=>a.id-b.id);
+  return{modifier_option_ids:selected.map(o=>o.id),modifier_names:selected.map(o=>o.name),modifier_delta_centavos:selected.reduce((s,o)=>s+o.price_delta_centavos,0)};
 }
 function resolveSelection(product,operation){
   const variant=resolveVariant(product,operation.variant_name);
@@ -103,7 +113,7 @@ function resolveSelection(product,operation){
   if(!Number.isSafeInteger(price)||price<0)throw fail('INVALID_CATALOG_PRICE','Product options produced an invalid price.');
   return{
     source_kind:product.source_kind,product_id:Number(product.id),name:product.name,
-    variant_name:limitedString(operation.variant_name,100),modifier_names:(operation.modifier_names||[]).map(n=>limitedString(n,100)),
+    variant_name:variant.variant_name,modifier_names:mods.modifier_names,
     variant_id:variant.variant_id,modifier_option_ids:mods.modifier_option_ids,
     unit_price_centavos:price,
     line_key:voiceOrderLineKey(product.source_kind,product.id,variant.variant_id,mods.modifier_option_ids)
@@ -138,16 +148,32 @@ function reconcilePrior(draft,index,businessId,sessionId){
   return{business_id:businessId,session_id:sessionId,customer_name:limitedString(draft.customer_name,120),lines,last_added_line_key:lines.some(row=>row.line_key===draft.last_added_line_key)?draft.last_added_line_key:null};
 }
 function matchExistingLine(op,draft,index){
-  if(op.product_name===null||op.product_name===''||op.product_name==null){
-    if(op.line_reference==='last'&&draft.last_added_line_key)return draft.lines.find(x=>x.line_key===draft.last_added_line_key);
-    if(draft.lines.length===1&&op.line_reference==='only')return draft.lines[0];
-    throw fail('LINE_UNCLEAR','Which line should I change?');
+  let candidates=draft.lines;
+  if(op.line_reference){
+    const referenced=op.line_reference==='last'
+      ? draft.lines.find(row=>row.line_key===draft.last_added_line_key)
+      : op.line_reference==='only'&&draft.lines.length===1&&draft.lines[0];
+    if(!referenced)throw fail('LINE_UNCLEAR','Which line should I change?');
+    candidates=[referenced];
   }
-  const product=resolveProduct(op.product_name,index);
-  const found=draft.lines.filter(row=>row.source_kind===product.source_kind&&row.product_id===Number(product.id));
-  if(!found.length)throw fail('LINE_UNKNOWN',`${product.name} is not in the order yet.`);
-  if(found.length>1)throw fail('LINE_AMBIGUOUS',`Which option/variant of ${product.name} should I change?`);
-  return found[0];
+  let product;
+  if(op.product_name){
+    product=resolveProduct(op.product_name,index);
+    candidates=candidates.filter(row=>row.source_kind===product.source_kind&&row.product_id===Number(product.id));
+    if(!candidates.length)throw fail('LINE_UNKNOWN',`Which line of ${product.name} did you mean?`);
+  }else{
+    if(!op.line_reference)throw fail('LINE_UNCLEAR','Which line should I change?');
+    product=index.byId.get(`${candidates[0].source_kind}:${candidates[0].product_id}`);
+  }
+  if(op.variant_name){
+    const {variant_id}=resolveVariant(product,op.variant_name);
+    candidates=candidates.filter(row=>row.variant_id===variant_id);
+  }
+  const modifiers=selectedModifiers(product,op.modifier_names??[]);
+  const matches=candidates.filter(row=>modifiers.every(option=>row.modifier_option_ids.includes(option.id)));
+  if(!matches.length)throw fail('LINE_UNKNOWN',`Which line of ${product.name} did you mean? No line matches those choices.`);
+  if(matches.length>1)throw fail('LINE_AMBIGUOUS',`Which option/variant of ${product.name} should I change?`);
+  return matches[0];
 }
 function readback(draft){
   const parts=draft.lines.map(x=>`${x.quantity} × ${x.name}${[x.variant_name,...(x.modifier_names||[])].filter(Boolean).length?' ('+[x.variant_name,...(x.modifier_names||[])].filter(Boolean).join(', ')+')':''}`);

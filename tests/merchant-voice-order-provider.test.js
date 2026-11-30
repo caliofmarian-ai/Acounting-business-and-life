@@ -32,6 +32,23 @@ test('unsupported model action or injected payment instruction is refused locall
   await assert.rejects(interpretVoiceOrderText(request({fetchImpl:good(unauthorized)})),{code:'ORDER_VOICE_AI_INVALID_OUTPUT'});
   await assert.rejects(interpretVoiceOrderText(request({fetchImpl:good({operations:[{...valid.operations[0],price:0}]})})),{code:'ORDER_VOICE_AI_INVALID_OUTPUT'});
 });
+test('the interpreter receives spoken selection labels and bounded reviewed line details',async()=>{
+  let sent;
+  const fetchImpl=async(url,opts)=>{
+    sent=JSON.parse(JSON.parse(opts.body).input[1].content[0].text);
+    return good(valid)(url,opts);
+  };
+  const line={name:'Juice',quantity:3,variant_name:'Large',modifier_names:['Mint'],
+    variant_id:301,modifier_option_ids:[201],private_note:'internal'};
+  const products=[{name:'Juice',available:true,variants:[{variant_key:'size-l',option_values:[{value_label:'Large'}]}]}];
+  await interpretVoiceOrderText(request({priorLines:[line],catalog:products,fetchImpl}));
+  assert.deepEqual(sent.prior_draft,[{name:'Juice',quantity:3,variant_name:'Large',modifier_names:['Mint']}]);
+  assert.deepEqual(sent.catalog[0].variants,['Large']);
+  for(const invalid of [{modifier_names:[{}]},{variant_name:'x'.repeat(101)},{quantity:{private:'note'}}]){
+    await assert.rejects(interpretVoiceOrderText(request({priorLines:[{...line,...invalid}],
+      fetchImpl:()=>assert.fail('invalid context reached provider')})),{code:'ORDER_VOICE_AI_DRAFT_INVALID'});
+  }
+});
 test('provider fails closed on incomplete, malformed, oversized or failed responses',async()=>{
   for(const fetchImpl of [
     async()=>({ok:false}),async()=>{throw Error('timeout')},

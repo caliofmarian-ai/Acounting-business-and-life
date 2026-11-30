@@ -121,3 +121,56 @@ test('line removal and quantity setting cannot affect ambiguous or absent produc
   const limit=act([op('decrease',{product_name:'Rice',quantity:8})],previous);
   assert.equal(limit.reason,'QUANTITY_UNCLEAR');
 });
+
+const juice={...catalog[2],variant_mode:true,variants:[
+  {id:11,variant_key:'size-s',option_values:[{value_label:'Small'}]},
+  {id:12,variant_key:'size-l',option_values:[{value_label:'Large'}]}
+],modifier_groups:[
+  {id:21,name:'Fruit',min_select:1,max_select:1,options:[{id:31,name:'Mango'},{id:32,name:'Lime'}]},
+  {id:22,name:'Extras',min_select:0,max_select:2,options:[{id:33,name:'Ice'},{id:34,name:'Mint'}]}
+]};
+const juiceTurn=(operations,draft=null)=>act(operations,draft,{catalog:[juice]});
+const addJuice=(size,...options)=>op('add',{product_name:'Juice',quantity:3,variant_name:size,modifier_names:options});
+
+test('spoken variant aliases and a subset of modifiers select one reviewed line',()=>{
+  const draft=juiceTurn([addJuice('Small','Mango','Ice'),addJuice('Large','Mango','Mint'),
+    addJuice('size-l','Lime','Mint','Ice')]).draft;
+  assert.deepEqual(draft.lines.map(line=>line.variant_name),['Small','Large','Large']);
+  for(const [action,quantity,expected] of [
+    ['set_quantity',6,[3,3,6]],['decrease',1,[3,3,2]],['remove',null,[3,3]]
+  ]){
+    const result=juiceTurn([op(action,{product_name:'Juice',variant_name:'size-l',
+      modifier_names:['Ice','Mint'],quantity})],draft);
+    assert.equal(result.needs_clarification,false);
+    assert.deepEqual(result.draft.lines.map(line=>line.quantity),expected);
+    assert.deepEqual(draft.lines.map(line=>line.quantity),[3,3,3]);
+  }
+  const ambiguous=juiceTurn([op('remove',{product_name:'Juice',variant_name:'Large',modifier_names:['Mint']})],draft);
+  assert.equal(ambiguous.reason,'LINE_AMBIGUOUS');
+  assert.deepEqual(ambiguous.draft,draft);
+});
+
+test('an absent variant or modifier on a named, last or only line rolls back the entire turn',()=>{
+  const draft=juiceTurn([addJuice('Small','Mango','Ice')]).draft;
+  for(const reference of [{product_name:'Juice'},{line_reference:'last'},{line_reference:'only'},
+    {product_name:'Juice',line_reference:'last'}]){
+    for(const [selection,reason] of [[{variant_name:'Large'},'LINE_UNKNOWN'],
+      [{modifier_names:['Mint']},'LINE_UNKNOWN'],[{variant_name:'Medium'},'VARIANT_UNKNOWN'],
+      [{modifier_names:['Pepper']},'MODIFIER_UNKNOWN']]){
+      const result=juiceTurn([op('set_customer',{customer_name:'Sample'}),op('remove',{...reference,...selection})],draft);
+      assert.equal(result.reason,reason);
+      assert.deepEqual(result.draft,draft);
+    }
+    const ok=juiceTurn([op('remove',{...reference,variant_name:'size-s',modifier_names:['Ice']})],draft);
+    assert.equal(ok.needs_clarification,false);
+    assert.equal(ok.draft.lines.length,0);
+  }
+});
+
+test('last with a named size cannot fall back to a different earlier juice',()=>{
+  const small=juiceTurn([addJuice('Small','Mango')]).draft;
+  const both=juiceTurn([addJuice('Large','Lime')],small).draft;
+  const result=juiceTurn([op('remove',{product_name:'Juice',line_reference:'last',variant_name:'Small'})],both);
+  assert.equal(result.reason,'LINE_UNKNOWN');
+  assert.deepEqual(result.draft,both);
+});
