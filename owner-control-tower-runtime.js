@@ -51,7 +51,7 @@ export async function territoryCapacitySummary(pool){
           AND courier_account.account_mode<>'company_test'
           AND c.non_commercial_test_only=FALSE
           AND c.eligibility_status='approved' AND c.available=TRUE
-          AND c.eligibility_expires_at::date>=CURRENT_DATE) eligible_couriers
+          AND c.eligibility_expires_at>NOW()) eligible_couriers
     FROM territories t
     WHERE t.country_code='PH' AND t.status<>'closed'
     ORDER BY t.id

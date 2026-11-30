@@ -63,8 +63,7 @@ test('PWA has stable identity and never boots stale cached HTML',()=>{
 });
 
 test('Railway previews cannot expose installable PWA assets by default',()=>{
-  assert.match(paymongo,/RAILWAY_SERVICE_NAME/);
-  assert.match(paymongo,/railwayServiceName==='accounting-business-life'/);
+  assert.match(paymongo,/!pwaInstallAllowed\(\)/);
   assert.match(paymongo,/PWA installation is disabled on preview services/);
   assert.match(paymongo,/app\.get\('\/manifest\.webmanifest'/);
   assert.match(paymongo,/app\.get\('\/sw\.js'/);
@@ -75,4 +74,17 @@ test('incident Admin shortcut is consolidated into the dedicated Admin workspace
   assert.match(admin,/window\.location\.assign\('\/admin'\)/);
   assert.match(adminConsole,/Trust & Safety/);
   assert.match(adminConsole,/incident\.triage/);
+});
+
+test('push enrollment shares the install worker and preserves the legacy root registration',async()=>{
+  const {pwaInstallAllowed}=await import('../runtime-safety.js');
+  assert.equal(pwaInstallAllowed({RAILWAY_SERVICE_NAME:'accounting-business-life'}),true);
+  assert.equal(pwaInstallAllowed({RAILWAY_SERVICE_NAME:'accounting-preview'}),false);
+  assert.equal(pwaInstallAllowed({RAILWAY_SERVICE_NAME:'accounting-preview',PWA_INSTALL_ALLOWED:'1'}),true);
+  assert.match(sw,/importScripts\('\/notifications-push-handlers\.js'\)/);
+  const routes=read('server-notifications.js'),ui=read('public/notifications-ui.js');
+  assert.match(routes,/worker_script:pwaInstallAllowed\(\)\?'\/sw.js':'\/notifications-sw.js'/);
+  assert.match(routes,/pwaInstallAllowed\(\)\?'sw.js':'notifications-sw.js'/);
+  assert.match(ui,/serviceWorker.register\(worker,/);
+  assert.match(ui,/await navigator.serviceWorker.ready/);
 });
