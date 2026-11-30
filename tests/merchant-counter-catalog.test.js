@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import vm from 'node:vm';
+import {browser,flush,submit} from './helpers/orders-harness.js';
 import {merchantCounterCatalog,merchantCounterSnapshots} from '../merchant-counter-catalog-core.js';
 import {orderReservationNeeds,reserveOrderStock,consumeOrderReservations,releaseOrderReservations} from '../order-stock-reservation.js';
 
@@ -172,27 +172,24 @@ test('Food picker and server share schedule eligibility with a clear blocked rea
   assert.equal(open.available,true);assert.equal(open.blocked_reason,'');
 });
 
-test('counter UI adds independent variant/modifier lines and submits each chosen configuration',()=>{
-  const source=readFileSync(new URL('../public/orders-ui.js',import.meta.url),'utf8');
-  const rowCode=source.slice(source.indexOf('function counterProductRow('),source.indexOf('function counterForm('));
-  const formCode=source.slice(source.indexOf('function counterOrderItems('),source.indexOf('function lane('));
-  let inserted='';
-  const product={id:7,source_kind:'marketplace_product',name:'Shirt',category:'Retail',selling_price:10,variant_mode:true,
-    variants:[{id:30,variant_key:'large',in_stock:true,option_values:[]}],modifier_groups:[]};
-  const inputs=[30,31].map((variant,index)=>({dataset:{counterProduct:'7',counterSource:'marketplace_product'},value:String(index+1),
-    closest:()=>({querySelector:()=>({value:String(variant)}),querySelectorAll:()=>[{dataset:{counterModifier:String(40+index)}}]})}));
-  const form={querySelectorAll:()=>inputs};
-  const context=vm.createContext({productsCache:[product],orderOperation:()=>({}),orderOperationCurrent:()=>true,document:{getElementById:()=>form},h:String,php:value=>String(value),nice:String});
-  vm.runInContext(rowCode+formCode,context);
-  const html=context.counterProductRow(product,{additional:true});
-  assert.match(html,/Add another choice/);assert.match(html,/Remove this line/);
-  context.bindCounterForm();
-  const button={dataset:{counterAddLine:'marketplace_product:7'},closest:()=>({insertAdjacentHTML:(_position,value)=>{inserted=value}})};
-  form.onclick({target:{closest:selector=>selector==='[data-counter-add-line]'?button:null}});
-  assert.match(inserted,/data-counter-product="7"/);assert.match(inserted,/Remove this line/);
-  const items=JSON.parse(JSON.stringify(context.counterOrderItems(form)));
+test('counter UI adds independent variant/modifier lines and submits each chosen configuration',async()=>{
+  const b=browser();await b.boot();const opened=await b.open();
+  const product={id:7,source_kind:'marketplace_product',name:'Shirt',category:'Retail',selling_price:10,available:true,variant_mode:true,
+    variants:[30,31].map(id=>({id,variant_key:String(id),in_stock:true,option_values:[]})),
+    modifier_groups:[{name:'Extra',min_select:0,max_select:1,options:[40,41].map(id=>({id,name:String(id),price_delta:0}))}]};
+  await b.boardResponse(opened.batch,'VARIANTS',{products:[product]});await opened.task;
+  const form=b.document.getElementById('counterOrderForm'),add=form.querySelector('[data-counter-add-line]');
+  assert.ok(add);form.onclick({target:add});
+  assert.ok(form.querySelector('[data-counter-remove-line]'),'another choice must have its own removal control');
+  const inputs=form.querySelectorAll('[data-counter-product]');assert.equal(inputs.length,2);
+  inputs.forEach((input,index)=>{input.value=String(index+1);const row=input.closest('.counterProduct');
+    row.querySelector('[data-counter-variant]').value=String(30+index);
+    row.querySelectorAll('[data-counter-modifier]')[index].checked=true;});
+  const pending=form.onsubmit(submit);await flush();const post=b.calls.at(-1),items=JSON.parse(post.options.body).items;
   assert.deepEqual(items.map(row=>[row.product_id,row.variant_id,row.quantity,row.modifier_option_ids]),[[7,30,1,[40]],[7,31,2,[41]]]);
+  post.reject(new Error('Synthetic transport end'));await pending;
 });
+
 
 test('public checkout retains published-only selection and Merchant path persists canonical stock identity',()=>{
   const marketplace=readFileSync(new URL('../server-marketplace.js',import.meta.url),'utf8');
