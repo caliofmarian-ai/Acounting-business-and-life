@@ -15,6 +15,11 @@ import {once} from 'node:events';
 import express from 'express';
 import pg from 'pg';
 import {ensureMerchantCounterOrderIntentSchema,createMerchantCounterOrderIntentHandler,rejectLegacyCounterOrderCreate} from '../merchant-counter-order-intent-910.js';
+import {liveOrderRequestKey} from '../merchant-counter-order-intent-910.js';
+import {liveOrderCreationOptions} from '../merchant-live-order-call.js';
+import {applyVoiceOrderTurn} from '../merchant-voice-order-core.js';
+import {safeSessionId} from '../merchant-voice-order-routes.js';
+import {assertVoiceQuoteMatchesSnapshots,authoritativeVoiceOrderQuote} from '../merchant-voice-order-quote.js';
 import {merchantCounterSnapshots} from '../merchant-counter-catalog-core.js';
 import {ensureOrderStockReservationSchema,reserveOrderStock,releaseOrderReservations} from '../order-stock-reservation.js';
 import {readOrderDetail} from '../orders-read-core.js';
@@ -48,7 +53,7 @@ assert.ok(orderSchema,'Extract canonical Orders DDL unchanged from initDb.');
 assert.equal(orderSchema[1].includes('$'+'{'),false,'DDL has no unresolved interpolation.');
 function canonicalOrder(db){
   const context=vm.createContext({crypto,Intl,Date,Math,Number,String,Boolean,Set,Map,JSON,
-    pool:db,readOrderDetail,merchantCounterSnapshots,reserveOrderStock,
+    pool:db,readOrderDetail,merchantCounterSnapshots,reserveOrderStock,assertVoiceQuoteMatchesSnapshots,
     FULFILMENT:new Set(['pickup','delivery']),PAYMENT_METHODS:new Set(['cash','online']),
     orderDetail:id=>readOrderDetail(db,id),
     productSnapshots:()=>{throw new Error('Owner test must use canonical Merchant counter snapshots.')}});
@@ -190,9 +195,9 @@ test('owner counter intents: real PostgreSQL, actual canonical writer and native
       }};
       const handler=createMerchantCounterOrderIntentHandler({
         db:observedDb,tokenSecret:secret,requireMerchant:merchantContext.gate,
-        createCanonicalOrder:async input=>{
+        createCanonicalOrder:async (input,review)=>{
           state.canonicalCalls++;assert.ok(input.client,'Canonical writer borrows the intent transaction.');assert.equal(input.merchantCounter,true);
-          const created=await canonical(input);
+          const created=await canonical(liveOrderCreationOptions(input,review,secret));
           if(state.failWriter)await input.client.query('SELECT synthetic_missing_910_column FROM orders');
           return created;
         },
@@ -242,6 +247,31 @@ test('owner counter intents: real PostgreSQL, actual canonical writer and native
       });
     };
 
+    await run('a reviewed voice draft saves once as unpaid and a stale price cannot reserve stock',async open=>{
+      const h=await open(),who=await accountSession(),id=await product();
+      const sessionId=safeSessionId({ablSessionToken:who.token},who.account,101,secret);
+      const catalog=[{id,name:'Synthetic private product',source_kind:'marketplace_product',business_id:101,available:true,selling_price:17.25}];
+      async function prepare(quantity){
+        const {draft}=applyVoiceOrderTurn({businessId:101,sessionId,catalog,turn:{operations:[
+          {action:'set_customer',customer_name:'Ana'},{action:'add',product_name:catalog[0].name,quantity}
+        ]}});
+        const body=bodyFor(id,{quantity,note:'',customer_name:'Ana'});
+        const snapshots=await merchantCounterSnapshots(db,{businessId:101,items:body.items});
+        const signed=authoritativeVoiceOrderQuote({draft,businessId:101,sessionId,accountId:who.account,snapshots,secret});
+        signed.key=liveOrderRequestKey(signed.signature);
+        return {key:signed.key,body:{...body,live_order_quote:JSON.stringify(signed)}};
+      }
+      const good=await prepare(2),before=await counts();
+      assert.equal((await h.request(who,good.body,crypto.randomUUID())).status,409);
+      const original=await h.request(who,good.body,good.key),idSaved=committed(original,who,good.key);
+      assert.equal(original.body.payment_status,'unpaid');assert.equal(Number(original.body.paid_amount),0);assert.equal(Number(original.body.total),34.50);
+      const replay=await h.request(who,good.body,good.key);assert.equal(committed(replay,who,good.key),idSaved);
+      assert.equal(replay.body.counter_intent.replayed,true);oneOrder(before,await counts());
+      const stale=await prepare(1);
+      await db.query('UPDATE marketplace_products SET selling_price=21 WHERE id=$1',[id]);
+      const pre=await counts();rejected(await h.request(who,stale.body,stale.key),who,stale.key);
+      const post=await counts();assert.equal(post.orders,pre.orders);assert.equal(post.reservations,pre.reservations);
+    });
     await run('same-key concurrent HTTP creates one canonical order; racing first attempts may count twice',async open=>{
       const h=await open({velocityBarrier:barrier(2)}),who=await accountSession(),id=await product(),body=bodyFor(id),key=crypto.randomUUID(),before=await counts();
       const results=await Promise.all([h.request(who,body,key),h.request(who,body,key)]);

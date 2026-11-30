@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {browser,flush,submit} from './helpers/orders-harness.js';
 import {merchantCounterCatalog,merchantCounterSnapshots} from '../merchant-counter-catalog-core.js';
+import {liveOrderCreationOptions} from '../merchant-live-order-call.js';
 import {orderReservationNeeds,reserveOrderStock,consumeOrderReservations,releaseOrderReservations} from '../order-stock-reservation.js';
 
 const result=rows=>({rows,rowCount:rows.length});
@@ -196,6 +197,9 @@ test('public checkout retains published-only selection and Merchant path persist
   const orders=readFileSync(new URL('../server-orders.js',import.meta.url),'utf8');
   assert.match(marketplace,/AND published=TRUE AND active=TRUE FOR SHARE/);
   assert.match(marketplace,/if\(!\(await marketplaceOrderKind\(id\)\)\)return proxy/);
-  assert.match(orders,/merchantCounter:true/);assert.match(orders,/i\.source_kind==='marketplace_product'/);
+  assert.match(orders,/createOrder\(\s*liveOrderCreationOptions\(/);
+  const manualCounterOrder={businessId:1,items:[{product_id:7,quantity:2}]};
+  assert.deepEqual(liveOrderCreationOptions(manualCounterOrder),{...manualCounterOrder,merchantCounter:true});
+  assert.match(orders,/i\.source_kind==='marketplace_product'/);
   assert.match(orders,/JSON\.stringify\(i\.variant_snapshot_json/);assert.match(orders,/reserveOrderStock\(client/);
 });

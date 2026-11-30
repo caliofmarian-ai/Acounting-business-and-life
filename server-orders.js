@@ -18,7 +18,8 @@ import {ensureMerchantTeamOrderAttributionSchema} from './merchant-team-order-at
 import {ensureMerchantTeamOrderConfirmationSchema,installMerchantTeamOrderConfirmation} from './merchant-team-order-confirm.js';
 import {applyVoiceOrderTurn,voiceDraftForQuote} from './merchant-voice-order-core.js';
 import {interpretVoiceOrderText} from './merchant-voice-order-provider.js';
-import {authoritativeVoiceOrderQuote} from './merchant-voice-order-quote.js';
+import {installLiveOrderRoutes,liveOrderCreationOptions} from './merchant-live-order-call.js';
+import {assertVoiceQuoteMatchesSnapshots,authoritativeVoiceOrderQuote} from './merchant-voice-order-quote.js';
 import {ensureMerchantTeamSchema} from './merchant-team-operators.js';
 import {ensureVoiceOrderSubmissionSchema} from './merchant-voice-order-idempotency.js';
 import {ensureMerchantCounterOrderIntentSchema,createMerchantCounterOrderIntentHandler,rejectLegacyCounterOrderCreate} from './merchant-counter-order-intent-910.js';
@@ -320,7 +321,7 @@ async function productSnapshots(items, businessId, client=pool) {
   return normalized.sort((a,b)=>a.source_id-b.source_id);
 }
 
-async function createOrder({ businessId, customerAccountId=null, customerName='', customerContact='', items, fulfilmentMethod, paymentMethod, deliveryAddress='', note='', preparationEtaMinutes=15, counterPresence=false, merchantCounter=false, client:sharedClient=null, expectedCurrencyCode=null }) {
+async function createOrder({ businessId, customerAccountId=null, customerName='', customerContact='', items, fulfilmentMethod, paymentMethod, deliveryAddress='', note='', preparationEtaMinutes=15, counterPresence=false, merchantCounter=false, client:sharedClient=null, expectedCurrencyCode=null, reviewedQuote=null }) {
   if (!FULFILMENT.has(fulfilmentMethod)) throw Object.assign(new Error('Choose pickup or delivery'),{status:400});
   if (!PAYMENT_METHODS.has(paymentMethod)) throw Object.assign(new Error('Choose cash or online payment'),{status:400});
   if (fulfilmentMethod==='delivery' && paymentMethod==='cash') throw Object.assign(new Error('Cash delivery is not enabled yet. Choose online payment or pickup.'),{status:409});
@@ -331,6 +332,7 @@ async function createOrder({ businessId, customerAccountId=null, customerName=''
     const b=await client.query(`SELECT id,name,currency_code FROM businesses WHERE id=$1`,[businessId]);if(!b.rowCount) throw Object.assign(new Error('Merchant not found'),{status:404});
     if(expectedCurrencyCode&&String(b.rows[0].currency_code||'PHP')!==expectedCurrencyCode)throw Object.assign(new Error('Voice quotes require the Merchant PHP currency'),{status:409});
     const itemRows=merchantCounter?await merchantCounterSnapshots(client,{businessId,items}):await productSnapshots(items,businessId,client);
+    if(reviewedQuote)assertVoiceQuoteMatchesSnapshots(reviewedQuote,itemRows);
     const subtotal=money(itemRows.reduce((s,i)=>s+i.line_total,0));const deliveryFee=0;const total=money(subtotal+deliveryFee);
     let trust={completed_orders:0,eligible:false,allowed:false,suspended:false};
     if(customerAccountId){const count=await client.query(`SELECT COUNT(*)::int count FROM orders WHERE business_id=$1 AND customer_account_id=$2 AND order_status='completed'`,[businessId,customerAccountId]);const setting=await client.query(`SELECT allow_remote_cash_prep,trust_suspended_at FROM merchant_customer_settings WHERE business_id=$1 AND customer_account_id=$2`,[businessId,customerAccountId]);const c=Number(count.rows[0]?.count||0),s=setting.rows[0];trust={completed_orders:c,eligible:c>=5&&!s?.trust_suspended_at,allowed:c>=5&&Boolean(s?.allow_remote_cash_prep)&&!s?.trust_suspended_at,suspended:Boolean(s?.trust_suspended_at)}}
@@ -398,6 +400,10 @@ app.get('/api/orders/products',async(req,res,next)=>{try{const businessId=Number
 
 const merchantVoiceSigningSecret=crypto.createHmac('sha256',process.env.ORDER_VOICE_SIGNING_SECRET||process.env.TOKEN_SECRET||crypto.randomBytes(32))
   .update('merchant-voice-orders-863').digest();
+installLiveOrderRoutes(app,{db:pool,requireMerchant,body,secret:merchantVoiceSigningSecret,
+  catalogForBusiness:businessId=>merchantCounterCatalog(pool,{businessId}),
+  snapshotsForBusiness:({businessId,items})=>merchantCounterSnapshots(pool,{businessId,items})
+});
 const merchantTeam=installMerchantTeamRoutes(app,{
   db:pool,requireMerchant,bodyMiddleware:body,
   secret:process.env.MERCHANT_TEAM_SECRET||process.env.TOKEN_SECRET||'',
@@ -504,7 +510,7 @@ app.get('/api/orders/track/:token',async(req,res,next)=>{try{const r=await pool.
 app.get('/api/orders/merchant/list',async(req,res,next)=>{try{const{business}=await requireMerchant(req,Number(req.query.business_id||1));const{rows}=await pool.query(`SELECT o.*,a.display_name customer_account_name FROM orders o LEFT JOIN accounts a ON a.id=o.customer_account_id WHERE o.business_id=$1 ORDER BY CASE o.order_status WHEN 'awaiting_customer_presence' THEN 1 WHEN 'awaiting_payment' THEN 2 WHEN 'accepted' THEN 3 WHEN 'preparing' THEN 4 WHEN 'ready' THEN 5 ELSE 9 END,o.created_at DESC LIMIT 200`,[business.id]);res.json(rows)}catch(e){next(e)}});
 app.post('/api/orders/merchant/create',body,rejectLegacyCounterOrderCreate);
 app.post('/api/orders/merchant/create-intent',body,createMerchantCounterOrderIntentHandler({
-  db:pool,requireMerchant,createCanonicalOrder:options=>createOrder({...options,merchantCounter:true}),
+  db:pool,requireMerchant,createCanonicalOrder:(options,review)=>createOrder(liveOrderCreationOptions(options,review,merchantVoiceSigningSecret)),
   orderDetail,tokenSecret:process.env.TOKEN_SECRET||'',
   checkCreateVelocity:({accountId,businessId})=>enforceHighRiskVelocity(pool,{
     actorAccountId:accountId,actionCode:'order_create',subjectType:'business',subjectId:businessId

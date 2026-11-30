@@ -47,6 +47,12 @@ function canonicalJson(value){
   return JSON.stringify(value);
 }
 
+// The same signed voice quote always has the same UUID, including across tabs/reloads.
+export function liveOrderRequestKey(signature){
+  const hex=digest('live-order:'+signature);
+  return hex.slice(0,8)+'-'+hex.slice(8,12)+'-4'+hex.slice(13,16)+'-8'+hex.slice(17,20)+'-'+hex.slice(20,32);
+}
+
 function instructionFrom(body){
   if(!body||typeof body!=='object'||Array.isArray(body)||!validId(body.business_id))
     throw fail(400,'COUNTER_INTENT_BAD_REQUEST','A valid Merchant business is required.');
@@ -66,6 +72,12 @@ function instructionFrom(body){
     preparation_eta_minutes:Math.max(1,Math.min(240,Number(body.preparation_eta_minutes)||15)),
     counter_presence:body.counter_presence!==false
   };
+  if(body.live_order_quote!==undefined){
+    if(typeof body.live_order_quote!=='string'||body.live_order_quote.length>30000)
+      throw fail(400,'COUNTER_INTENT_BAD_REQUEST','Review the live order again.');
+    try{JSON.parse(body.live_order_quote)}catch{throw fail(400,'COUNTER_INTENT_BAD_REQUEST','Invalid live order quote.')}
+    instruction.live_order_quote=body.live_order_quote;
+  }
   const serialized=canonicalJson({fingerprint_version:1,instruction});
   return{instruction:JSON.parse(serialized).instruction,requestHash:digest(serialized)};
 }
@@ -171,7 +183,7 @@ async function resolveIntent(db,context,instruction,createCanonicalOrder){
         deliveryAddress:instruction.delivery_address,note:instruction.note,
         preparationEtaMinutes:instruction.preparation_eta_minutes,counterPresence:instruction.counter_presence,
         merchantCounter:true,client
-      });
+      },instruction.live_order_quote?{serialized:instruction.live_order_quote,accountId:context.accountId,token:context.token}:null);
       const orderId=Number(created?.id);
       if(!validId(orderId))throw uncertain();
       const order=await client.query('SELECT id FROM orders WHERE id=$1 AND business_id=$2',[orderId,context.businessId]);
@@ -187,7 +199,8 @@ async function resolveIntent(db,context,instruction,createCanonicalOrder){
     }catch(error){
       // Only known canonical validation/business-rule errors are definitive.
       // SQL errors, authorization/expiry and COMMIT failures remain uncertain.
-      if(error?.code||![400,404,409,422].includes(Number(error?.status)))throw error;
+      const staleLiveQuote=Boolean(instruction.live_order_quote)&&error?.code==='VOICE_QUOTE_STALE'&&Number(error.status)===409;
+      if((error?.code&&!staleLiveQuote)||![400,404,409,422].includes(Number(error?.status)))throw error;
       await client.query('ROLLBACK TO SAVEPOINT owner_counter_creation');
       liveSession(context,await clock(client));
       const rejected=await client.query([
@@ -231,6 +244,8 @@ export function createMerchantCounterOrderIntentHandler({
       if(!allowed)return;
       const key=requestKey(req);
       const{instruction,requestHash}=instructionFrom(req.body);
+      if(instruction.live_order_quote&&liveOrderRequestKey(JSON.parse(instruction.live_order_quote)?.signature)!==key)
+        throw fail(409,'COUNTER_INTENT_KEY_REUSED','Retry using the reviewed order reference.');
       if(!tokenSecret)throw fail(503,'COUNTER_INTENT_UNAVAILABLE','Counter order confirmation is temporarily unavailable.');
       const token=sessionCredentialFromHeaders(req.headers).token;
       const parsed=verifyV2SessionTokenSignature(tokenSecret,token);

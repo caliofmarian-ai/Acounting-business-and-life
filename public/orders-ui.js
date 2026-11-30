@@ -88,7 +88,7 @@ function syncCounterIntentControls(form,operation,intent=counterIntentFor(operat
 }
 function createCounterIntent(form,operation,catalog,items){
   if(typeof window.crypto?.randomUUID!=='function')throw new Error('This browser cannot safely submit an order. Update your browser and try again.');
-  const key=window.crypto.randomUUID();
+  const key=form.liveOrderQuote?.key||window.crypto.randomUUID();
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(key))throw new Error('An order reference could not be created. Try again.');
   const fields={customer:form.querySelector('#counterCustomer').value,payment:form.querySelector('#counterPayment').value,note:form.querySelector('#counterNote').value};
   const displayedItems=counterOrderItems(form,{includeEmpty:true});
@@ -96,7 +96,8 @@ function createCounterIntent(form,operation,catalog,items){
   const products=displayedItems.map(item=>catalog.find(product=>Number(product.id)===item.product_id&&(product.source_kind||'product')===item.source_kind));
   if(products.some(product=>!product))throw new Error('Choose products from the current counter catalog.');
   const body=JSON.stringify({business_id:operation.businessId,customer_name:fields.customer||'Walk-in customer',items,
-    fulfilment_method:'pickup',payment_method:fields.payment,counter_presence:true,note:fields.note});
+    fulfilment_method:'pickup',payment_method:fields.payment,counter_presence:true,note:fields.note,
+    ...(form.liveOrderQuote?{live_order_quote:JSON.stringify(form.liveOrderQuote)}:{})});
   return{instruction:Object.freeze({key,body,businessId:operation.businessId,
     owner:Object.freeze({accountId:operation.owner.accountId,session:operation.owner.session}),
     fields:Object.freeze(fields),additional:Object.freeze(additional),items:JSON.parse(JSON.stringify(displayedItems)),products:JSON.parse(JSON.stringify(products))}),pending:false};
@@ -310,7 +311,7 @@ function counterProductRow(p,{additional=false}={}){
   const remove=additional?'<button type="button" class="counterChoiceButton" data-counter-remove-line>Remove this line</button>':'';
   return `<div class="counterProduct" data-counter-key="${h(key)}"><div><strong>${h(p.name)}</strong><small>${h(p.category)} • ${php(p.selling_price)}${p.published===false?' · Private':''}${p.available===false?' · '+h(nice(p.blocked_reason||'unavailable')):''}</small>${variants}${modifiers}${choices}${remove}</div><input type="number" min="0" step="1" value="0" data-counter-product="${p.id}" data-counter-source="${h(source)}" aria-label="Quantity for ${h(p.name)}" ${p.available===false?'disabled':''}></div>`
 }
-function counterForm(){return `<section class="orderCreateCard"><h2>+ New counter order</h2><p>Create a present/walk-in order without leaving the Merchant workspace. Active private Catalog items are available here.</p><form id="counterOrderForm" class="orderCreateGrid"><div class="orderCreateGrid two"><label>Customer name<input id="counterCustomer" placeholder="Walk-in customer"></label><label>Payment<select id="counterPayment"><option value="cash">Cash</option><option value="online">Online / digital</option></select></label></div><div class="counterProducts">${productsCache.length?productsCache.map(p=>counterProductRow(p)).join(''):productsLoadError?`<div class="ordersEmpty ordersInlineError" role="alert">Counter catalog could not be loaded. Use Refresh to try again.<small>${h(productsLoadError)}</small></div>`:'<div class="ordersEmpty">Create active products in Catalog first.</div>'}</div><label>Order note<textarea id="counterNote" rows="2" placeholder="No onions, extra sauce…"></textarea></label><div class="orderCreateActions"><button class="createOrderPrimary" data-counter-submit type="submit">Create order</button><button class="createOrderPrimary" data-counter-reviewed type="button" hidden>I checked existing Orders</button></div><div id="counterMessage" class="avatarHint" role="status" aria-live="polite"></div></form></section>`}
+function counterForm(){return `<section class="orderCreateCard"><h2>+ New counter order</h2><p>Create a present/walk-in order without leaving the Merchant workspace. Active private Catalog items are available here.</p><section data-live-counter hidden><h3>Live voice order</h3><p>Start a call to share microphone audio and product names with OpenAI. Speak English or Filipino. Review the items and total before saving.</p><div class="orderCreateActions"><button type="button" class="counterChoiceButton" data-start>Start voice call</button><button type="button" class="counterChoiceButton" data-mute aria-pressed="false" hidden>Mute</button><button type="button" class="counterChoiceButton" data-stop hidden>End call</button></div><p role="status" aria-live="polite"></p><p data-summary></p><button type="button" class="counterChoiceButton" data-review hidden>Review this order</button></section><form id="counterOrderForm" class="orderCreateGrid"><div class="orderCreateGrid two"><label>Customer name<input id="counterCustomer" placeholder="Walk-in customer"></label><label>Payment<select id="counterPayment"><option value="cash">Cash</option><option value="online">Online / digital</option></select></label></div><div class="counterProducts">${productsCache.length?productsCache.map(p=>counterProductRow(p)).join(''):productsLoadError?`<div class="ordersEmpty ordersInlineError" role="alert">Counter catalog could not be loaded. Use Refresh to try again.<small>${h(productsLoadError)}</small></div>`:'<div class="ordersEmpty">Create active products in Catalog first.</div>'}</div><label>Order note<textarea id="counterNote" rows="2" placeholder="No onions, extra sauce…"></textarea></label><div class="orderCreateActions"><button class="createOrderPrimary" data-counter-submit type="submit">Create order</button><button type="button" class="counterChoiceButton" data-live-edit hidden>Edit draft manually</button><button class="createOrderPrimary" data-counter-reviewed type="button" hidden>I checked existing Orders</button></div><div id="counterMessage" class="avatarHint" role="status" aria-live="polite"></div></form></section>`}
 function counterOrderItems(f,{includeEmpty=false}={}){
   return [...f.querySelectorAll('[data-counter-product]')].map(i=>{
     const row=i.closest('.counterProduct'),variant=row.querySelector('[data-counter-variant]');
@@ -322,6 +323,41 @@ function counterOrderItems(f,{includeEmpty=false}={}){
 function bindCounterForm(){
   const f=document.getElementById('counterOrderForm');if(!f)return;
   const operation=orderOperation(f),catalog=productsCache,field=id=>f.querySelector('#'+id);
+  const panel=f.parentElement?.querySelector('[data-live-counter]');
+  const editLive=f.querySelector('[data-live-edit]');
+  function unlockVoiceReview(){
+    if(!f.liveOrderQuote)return;
+    delete f.liveOrderQuote;
+    if(editLive)editLive.hidden=true;
+    f.querySelectorAll('input,select,textarea,[data-counter-add-line],[data-counter-remove-line]').forEach(control=>{
+      control.disabled=Boolean(control.counterOriginalDisabled);
+    });
+  }
+  if(editLive)editLive.onclick=()=>{
+    if(counterIntent||counterHistoryReviewRequired||!orderOperationCurrent(operation))return;
+    unlockVoiceReview();field('counterMessage').textContent='Check your selections before submitting.';
+  };
+
+  if(panel)void import('./merchant-live-order-call.js').then(({bindLiveCall})=>{
+    if(!orderOperationCurrent(operation))return;
+    bindLiveCall({panel,businessId:operation.businessId,api:oapi,current:()=>orderOperationCurrent(operation),
+      canStart:()=>!counterIntent&&!counterHistoryReviewRequired&&!f.counterOrderAcknowledged&&!f.liveOrderQuote&&
+        !counterOrderItems(f).length&&!field('counterCustomer').value.trim()&&!field('counterNote').value.trim()&&field('counterPayment').value==='cash',
+      apply:signed=>{
+        if(!orderOperationCurrent(operation))return;
+        const lines=signed.quote.line_items;
+        const products=lines.map(l=>catalog.find(p=>p.source_kind===l.source_kind&&Number(p.id)===l.product_id));
+        if(products.some(p=>!p)){field('counterMessage').textContent='Catalog changed. Refresh Orders.';return;}
+        restoreCounterInstruction(f,{instruction:{fields:{customer:signed.quote.customer_name,payment:'cash',note:''},
+          products,additional:products.map(()=>false),items:lines}});
+        f.liveOrderQuote=signed;
+        if(editLive)editLive.hidden=false;
+        f.querySelectorAll('input,select,textarea,[data-counter-add-line],[data-counter-remove-line]').forEach(control=>{control.disabled=true;});
+        panel.hidden=true;
+        field('counterMessage').textContent='Reviewed total: '+php(signed.quote.total_centavos/100)+' · Pickup · Cash · Unpaid';
+        f.querySelector('[data-counter-submit]')?.focus();
+      }});
+  }).catch(()=>{});
   const retained=counterIntentFor(operation);
   counterIntentView={form:f,operation,intent:retained};
   syncCounterIntentControls(f,operation,retained,{restore:Boolean(retained)});
@@ -379,6 +415,7 @@ function bindCounterForm(){
       const view=counterViewCurrent(intent)?counterIntentView:null;
       if(error.status===409&&counterAckMatches(error.data,intent,'rejected')){
         intent.instruction=null;counterIntent=null;counterIntentView=null;
+        if(view?.form.liveOrderQuote)unlockVoiceReview();
         if(view)syncCounterIntentControls(view.form,view.operation,null,{message:'This order was not created. Review the details before submitting a new order.'});
       }else if(view){
         syncCounterIntentControls(view.form,view.operation,intent,{message:(error.message?error.message+' ':'')

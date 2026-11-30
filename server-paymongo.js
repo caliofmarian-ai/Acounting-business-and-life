@@ -1,3 +1,4 @@
+import {attachLiveOrderSocket} from './merchant-live-order-call.js';
 import express from 'express';
 import {registerPhoneCheck} from './phone-check/routes.js';
 import {pwaInstallAllowed} from './runtime-safety.js';
@@ -258,7 +259,7 @@ startEmbeddedPaymentCore().then(paymentApp=>{
   paymentCoreReady=true;
   app.use(paymentApp);
   return initDb();
-}).then(()=>app.listen(port,'0.0.0.0',()=>{
+}).then(()=>attachLiveOrderSocket(app.listen(port,'0.0.0.0',()=>{
   console.log('Business & Life PayMongo + Payment Core runtime listening on '+port);
   (async()=>{
     try{
@@ -270,6 +271,14 @@ startEmbeddedPaymentCore().then(paymentApp=>{
       setTimeout(()=>process.exit(1),50);
       return;
     }
-    runQaAcceptanceIfRequested({pool,port}).catch(e=>console.error('QA acceptance runner failed safely:',clean(e?.message||'unknown',240)));
+    try {
+      await runQaAcceptanceIfRequested({pool,port});
+    } catch(e) { console.error('QA acceptance runner failed safely:',clean(e?.message||'unknown',240)); }
+    if(process.env.APP_ENV==='qa' && process.env.RAILWAY_GIT_COMMIT_SHA &&
+       process.env.QA_LIVE_ORDER_CHECK_REVISION===process.env.RAILWAY_GIT_COMMIT_SHA &&
+       process.env.QA_ACCEPTANCE_WAVE!=='merchant_live_call_943'){
+      await runQaAcceptanceIfRequested({pool,port,env:{...process.env,QA_ACCEPTANCE_WAVE:'merchant_live_call_943'}})
+        .catch(()=>console.error('QA live order check failed.'));
+    }
   })();
-})).catch(e=>{console.error(e);process.exit(1)});
+}))).catch(e=>{console.error(e);process.exit(1)});
