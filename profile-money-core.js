@@ -52,7 +52,7 @@ async function customerMoneyHomeSummary(pool,accountId){
         FROM orders WHERE customer_account_id=$1
       ) AS outstanding_amount,
       (
-        SELECT COALESCE(SUM(amount) FILTER(WHERE status='succeeded'),0)
+        SELECT COALESCE(SUM(amount) FILTER(WHERE status IN ('succeeded','partially_refunded','refunded')),0)
         FROM payment_intents WHERE payer_account_id=$1
       ) AS succeeded_amount,
       (
@@ -89,7 +89,7 @@ async function customerMoneyHomeSummary(pool,accountId){
       failed_payment_count:n(x.failed_count)
     },
     authority:{
-      confirmed_payments:'payment_intents.status=succeeded',
+      confirmed_payments:'payment_intents.status in succeeded, partially_refunded, refunded (gross; refunds shown separately)',
       outstanding:'orders.outstanding_amount',
       refunds:'refunds.status=succeeded',
       note:'This is personal purchase/payment flow. It is not business profit accounting.'
