@@ -54,6 +54,43 @@ test('oversized microphone frame and stale merchant stop upstream; session contr
   second.up.event({type:'response.done',response:{id:'r',status:'completed',output:[{type:'function_call',name:'update_order',call_id:'c',arguments:'{}'}]}});
   await tick();assert.equal(second.client.readyState,3);
 });
+
+test('a verified order edit is followed by a spoken answer without another tool call',async()=>{
+  const {client,up}=pair({apply:async()=>({draft:{lines:[]},signed:null,question:'Which size?',needs_clarification:true})});
+  try{
+    up.event({type:'input_audio_buffer.committed'});
+    up.event({type:'response.created',response:{id:'edit'}});
+    up.event({type:'response.done',response:{id:'edit',status:'completed',output:[
+      {type:'function_call',name:'update_order',call_id:'edit1',arguments:'{}'}
+    ]}});
+    await tick();
+    assert.equal(up.sent.at(-2).item.type,'function_call_output');
+    assert.equal(up.sent.at(-1).response?.tool_choice,'none');
+    up.event({type:'response.created',response:{id:'speak'}});
+    up.event({type:'response.done',response:{id:'speak',status:'completed',output:[]}});
+    up.event({type:'input_audio_buffer.committed'});
+    assert.equal(up.sent.at(-1).response?.tool_choice,'auto');
+  }finally{client.close();}
+});
+
+test('a correction takes priority over an earlier readback during catalog validation',async()=>{
+  let release;
+  const validation=new Promise(resolve=>{release=resolve;});
+  const {client,up}=pair({validate:()=>validation,apply:async()=>({draft:{lines:[]},signed:null,question:'Which item?',needs_clarification:true})});
+  try{
+    up.event({type:'input_audio_buffer.committed'});
+    up.event({type:'response.created',response:{id:'first'}});
+    up.event({type:'response.done',response:{id:'first',status:'completed',output:[
+      {type:'function_call',name:'update_order',call_id:'first-edit',arguments:'{}'}
+    ]}});
+    up.event({type:'input_audio_buffer.speech_started'});
+    release();await tick();
+    assert.equal(up.sent.filter(e=>e.type==='response.create').length,1);
+    up.event({type:'input_audio_buffer.committed'});
+    assert.equal(up.sent.filter(e=>e.type==='response.create').length,2);
+    assert.equal(up.sent.at(-1).response?.tool_choice,'auto');
+  }finally{release();client.close();}
+});
 test('a reviewed quote always maps to the same submission reference',()=>{
   const ref=liveOrderRequestKey('example');assert.match(ref,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(ref,liveOrderRequestKey('example'));assert.notEqual(ref,liveOrderRequestKey('changed'));

@@ -40,7 +40,7 @@ export async function runLiveCallQa({pool,base,secret,env,email,qaAccountSession
     assert(start.status===200&&typeof start.json.ticket==='string','QA voice ticket unavailable.');
     const endpoint=new URL(path,base);endpoint.protocol='ws:';
     socket=new WebSocket(endpoint,{origin:new URL(base).origin});
-    let failure,ready=false,quote,audioBytes=0,caption='',ended=false;
+    let failure,ready=false,quote,audioBytes=0,audioAtQuote=0,caption='',ended=false,clarification=false;
     socket.on('error',()=>{failure='QA audio connection failed.';});
     socket.on('close',()=>{ended=true;});
     socket.on('open',()=>socket.send(start.json.ticket));
@@ -49,13 +49,18 @@ export async function runLiveCallQa({pool,base,secret,env,email,qaAccountSession
       const e=JSON.parse(data);
       if(e.type==='ready')ready=true;
       if(e.type==='caption')caption=e.text;
-      if(e.type==='draft')quote=e.clarify?null:e.signed;
+      if(e.type==='draft'){
+        clarification=Boolean(e.clarify);
+        quote=clarification?null:e.signed;
+        audioAtQuote=audioBytes;
+        caption='';
+      }
       if(e.type==='ended'||e.type==='error')failure='QA call stopped before all expected results.';
     });
     async function until(check,label,ms=16000){
       const deadline=Date.now()+ms;
       while(!check()&&Date.now()<deadline&&!failure&&!ended)await wait(100);
-      assert(check(),failure||('Missing '+label));
+      assert(check(),failure||('Missing '+(typeof label==='function'?label():label)));
     }
     await until(()=>ready,'live provider session');
     await speak(socket,'open');
@@ -65,10 +70,18 @@ export async function runLiveCallQa({pool,base,secret,env,email,qaAccountSession
         q.fulfilment_method==='pickup'&&q.line_items.length===2&&q.total_centavos===total&&
         q.line_items.some(l=>l.name===soup.name&&l.quantity===quantity)&&q.line_items.some(l=>l.name===juice.name&&l.quantity===1);
     };
-    await until(()=>matches(1,6500)&&audioBytes>2400,'first catalog draft and audible answer');
-    const previousAudio=audioBytes;
+    // Let the first readback finish as a listener would. Barge-in is exercised separately.
+    async function hearOrder(quantity,total,amountWords,stage){
+      const deadline=Date.now()+22_000;
+      const remaining=()=>Math.max(0,deadline-Date.now());
+      await until(()=>matches(quantity,total),()=>stage+' catalog quantities or total (clarification: '+clarification+')',remaining());
+      await until(()=>audioBytes>audioAtQuote+2400,stage+' speaker audio after catalog validation',remaining());
+      await until(()=>amountWords.test(caption),stage+' spoken peso total',remaining());
+      console.log('QA_LIVE_ORDER_CHECK '+stage+'_catalog_audio_and_total_verified');
+    }
+    await hearOrder(1,6500,/\b(?:65|sixty[-\s]+five)\b/i,'first');
     await speak(socket,'correct');
-    await until(()=>matches(2,10000)&&audioBytes>previousAudio+2400&&/\b(?:100|(?:one |a )?hundred)\b/i.test(caption),'corrected catalog draft and spoken PHP total',22000);
+    await hearOrder(2,10000,/\b(?:100|(?:one |a )?hundred)\b/i,'corrected');
     socket.close();const q=quote.quote;
     const options={method:'POST',headers:{'Idempotency-Key':quote.key},body:{business_id:bid,customer_name:q.customer_name,
       items:q.line_items.map(({source_kind,product_id,variant_id,modifier_option_ids,quantity})=>({source_kind,product_id,variant_id,modifier_option_ids,quantity})),
