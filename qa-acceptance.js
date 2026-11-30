@@ -1,6 +1,7 @@
 import {INVENTORY_ORIGIN_841_WAVE,runInventoryOrigin841Acceptance} from './qa-inventory-origin-841.js';
 import {PREPARED_REMOVAL_877_WAVE,runPreparedRemoval877Acceptance} from './qa-prepared-removal-877.js';
 import {PURCHASE_DOCUMENTS_856_WAVE,runPurchaseDocuments856Acceptance} from './qa-purchase-documents-856.js';
+import {CUSTOMER_SALES_DOCUMENTS_857_WAVE,runCustomerSalesDocuments857Acceptance} from './qa-customer-sales-documents-857.js';
 import {PRICE_COMPARISON_16_WAVE,runPriceComparison16Acceptance} from './qa-price-comparison-16.js';
 import {PURCHASE_INTENT_881_WAVE,runPurchaseIntent881Acceptance} from './qa-purchase-intent-881.js';
 import {RECEIPT_VARIANCE_860_WAVE,runReceiptVariance860Acceptance} from './qa-receipt-variance-860.js';
@@ -91,6 +92,7 @@ ACCEPTANCE_WAVES.add(PROFILE_FINANCE_MONEY_871_WAVE);
 ACCEPTANCE_WAVES.add(INVENTORY_ORIGIN_841_WAVE);
 ACCEPTANCE_WAVES.add(PREPARED_REMOVAL_877_WAVE);
 ACCEPTANCE_WAVES.add(PURCHASE_DOCUMENTS_856_WAVE);
+ACCEPTANCE_WAVES.add(CUSTOMER_SALES_DOCUMENTS_857_WAVE);
 ACCEPTANCE_WAVES.add(PRICE_COMPARISON_16_WAVE);
 ACCEPTANCE_WAVES.add(PURCHASE_INTENT_881_WAVE);
 ACCEPTANCE_WAVES.add(RECEIPT_VARIANCE_860_WAVE);
@@ -151,15 +153,25 @@ async function installAutomationCredential(pool,{secret,email,role}){
 
 async function restoreAutomationCredentials(pool){
   const entries=[...originalAutomationCredentials.entries()];
-  originalAutomationCredentials.clear();
+  const failures=[];
   for(const [accountId,credential] of entries){
-    await pool.query(
-      `UPDATE accounts
-          SET password_salt=$1,password_hash=$2,updated_at=NOW()
-        WHERE id=$3 AND account_mode='company_test'`,
-      [credential.salt,credential.hash,accountId]
-    );
+    try{
+      const restored=await pool.query(
+        `UPDATE accounts
+            SET password_salt=$1,password_hash=$2,updated_at=NOW()
+          WHERE id=$3 AND account_mode='company_test'`,
+        [credential.salt,credential.hash,accountId]
+      );
+      if(restored.rowCount!==1)throw new Error('Controlled QA credential restoration was not confirmed.');
+      originalAutomationCredentials.delete(accountId);
+    }catch{
+      // Preserve the saved original for a retry and still restore other accounts.
+      // Database error details can contain credential parameters; never retain
+      // those details in the aggregated error or the acceptance log.
+      failures.push(new Error('Controlled QA credential restoration was not confirmed.'));
+    }
   }
+  if(failures.length)throw new AggregateError(failures,'QA credential restore failed.');
 }
 
 async function verifySupplierDeliveryRootComposition(base,path,label){
@@ -6423,7 +6435,11 @@ export async function runQaAcceptanceIfRequested({pool,port,env=process.env}){
   const base='http://127.0.0.1:'+Number(port);
   let finalResult;
   try{
-    const result=config.wave===PURCHASE_INTENT_881_WAVE
+    const result=config.wave===CUSTOMER_SALES_DOCUMENTS_857_WAVE
+       ?await runCustomerSalesDocuments857Acceptance({pool,base,secret:config.secret,env,
+         aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
+         helpers:{qaAccountSession,ensureActiveRole}})
+       :config.wave===PURCHASE_INTENT_881_WAVE
        ?await runPurchaseIntent881Acceptance({pool,base,secret:config.secret,
          aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
          helpers:{requestJson,qaAccountSession,ensureActiveRole}})
@@ -6613,13 +6629,19 @@ export async function runQaAcceptanceIfRequested({pool,port,env=process.env}){
           ?await runCustomerExperienceAcceptance({pool,base,secret:config.secret})
           :await runCustomerOnboarding({pool,base,secret:config.secret});
     finalResult=result;
-    console.log('QA_ACCEPTANCE_RESULT '+JSON.stringify(result));
   }catch(error){
     finalResult={status:'FAIL',wave:config.wave,reason:clean(error?.message||'QA acceptance failed.',240)};
-    console.error('QA_ACCEPTANCE_RESULT '+JSON.stringify(finalResult));
   }finally{
-    await restoreAutomationCredentials(pool).catch(error=>console.error('QA credential restore failed:',clean(error?.message,200)));
+    try{
+      await restoreAutomationCredentials(pool);
+    }catch{
+      finalResult={status:'FAIL',wave:config.wave,reason:'QA credential restore failed.'};
+    }
   }
+  // A terminal PASS includes restoration of every temporary QA credential.
+  // Publish one result only after the cleanup outcome is known.
+  if(finalResult.status==='PASS')console.log('QA_ACCEPTANCE_RESULT '+JSON.stringify(finalResult));
+  else console.error('QA_ACCEPTANCE_RESULT '+JSON.stringify(finalResult));
   return finalResult;
 }
 
@@ -6632,3 +6654,4 @@ export {MERCHANT_GOVERNANCE_V1_WAVE};
 export {MERCHANT_COUNTER_ORDERS_V1_WAVE};
 export {RECEIPT_VARIANCE_860_WAVE};
 export {RECEIPT_INTELLIGENCE_860_WAVE};
+export {CUSTOMER_SALES_DOCUMENTS_857_WAVE};
