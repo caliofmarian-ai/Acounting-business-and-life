@@ -10,15 +10,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { recordCompanyTestEligibilityExemption } from '../account-safety-eligibility-core.js';
+import { recordResendProviderEvent } from '../resend-delivery-observability.js';
 
 const API = '/api/notifications/order-sales-documents';
 const viewport = { width: 390, height: 844 };
+const gatewayPort = Number(process.env.PORT || 3000);
 const revision = process.env.SALES_DOCUMENTS_BROWSER_REVISION || '';
 if (process.env.NODE_ENV !== 'test' || process.env.APP_ENV !== 'test'
     || process.env.PGDATABASE !== 'abl_sales_documents_ci' || process.env.PGHOST !== '127.0.0.1'
     || process.env.RAILWAY_SERVICE_NAME !== 'accounting-sales-documents-ci'
     || process.env.DATABASE_URL || process.env.PAYMONGO_LIVE_ENABLED !== 'false'
     || process.env.AUTH_EMAIL_PROVIDER !== 'disabled'
+    || !Number.isInteger(gatewayPort) || gatewayPort < 1024 || gatewayPort > 65535
     || Object.entries(process.env).some(([key, value]) => /^(?:RESEND_API_KEY|PAYMONGO_SECRET_KEY|(?:WEB_PUSH_)?VAPID_(?:PUBLIC|PRIVATE)_KEY)/.test(key) && value)
     || !/^[a-f0-9]{40}$/i.test(revision) || process.env.RAILWAY_GIT_COMMIT_SHA !== revision) {
   throw new Error('Sales documents browser acceptance requires its disposable local CI database, exact revision and disabled external transports.');
@@ -39,7 +42,7 @@ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyo
   '-out', join(temp, 'cert.pem'), '-days', '1', '-subj', '/CN=localhost'], { stdio: 'ignore' });
 // Mirrors the gateway's HTTPS termination, restricted to the disposable loopback service.
 const edge = https.createServer({ key: readFileSync(join(temp, 'key.pem')), cert: readFileSync(join(temp, 'cert.pem')) }, (req, res) => {
-  const upstream = http.request({ hostname: '127.0.0.1', port: 3000, path: req.url, method: req.method,
+  const upstream = http.request({ hostname: '127.0.0.1', port: gatewayPort, path: req.url, method: req.method,
     headers: { ...req.headers, 'x-forwarded-proto': 'https' } }, response => {
     res.writeHead(response.statusCode, response.headers); response.pipe(res);
   });
@@ -206,6 +209,65 @@ async function queuedThroughUI(page, order) {
   return result.document;
 }
 
+// These states are synthetic provider evidence, never an external email test.
+// Exercise the actual private API and shipped UI over the disposable database.
+async function verifyDeliveryStatusUI(document, pages) {
+  let original;
+  for(let attempt=0;attempt<40;attempt++){
+    const result=await pool.query(`SELECT d.* FROM customer_sales_document_sends s
+      JOIN notification_recipients r ON r.event_id=s.notification_event_id AND r.account_id=s.customer_account_id
+      JOIN notification_deliveries d ON d.recipient_id=r.id AND d.channel='email'
+      WHERE s.document_id=$1 ORDER BY s.created_at DESC,s.id DESC LIMIT 1`,[document.id]);
+    if(result.rows[0]?.status==='not_configured'){original=result.rows[0];break}
+    await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  assert.ok(original,'Disabled worker finishes the exact fixture email before synthetic states');
+  const reference='synthetic-browser857-'+marker,events=[];
+  const refresh=async(page,status,label)=>{
+    await page.locator('[data-osd-refresh]').click();
+    const row=page.locator('#osdContent a[href="'+API+'/'+document.id+'/print"]').locator('..');
+    await row.locator('[data-osd-email-status="'+status+'"]').waitFor({state:'visible'});
+    assert.ok((await row.innerText()).includes(label));
+    assert.equal(await row.locator('a').count(),1,'The document stays available regardless of delivery');
+    assert.doesNotMatch(await row.innerText(),new RegExp(reference),'Provider reference is private');
+    await page.waitForFunction(()=>!document.querySelector('[data-osd-refresh]')?.disabled);
+    await noOverflow(page,'Email status '+status);
+  };
+  try{
+    for(const page of pages)await refresh(page,'not_configured','Email unavailable');
+    await pool.query(`UPDATE notification_deliveries SET status='delivered',provider='resend',
+      provider_reference=$1,provider_status='accepted',provider_last_event_at=NULL,
+      next_attempt_at=NOW()+INTERVAL '1 day',updated_at=NOW() WHERE id=$2`,[reference,original.id]);
+    for(const page of pages){
+      await refresh(page,'accepted','Email accepted by provider');
+      const row=page.locator('#osdContent a[href="'+API+'/'+document.id+'/print"]').locator('..');
+      assert.match(await row.innerText(),/Delivery is not yet confirmed/);
+      assert.doesNotMatch(await row.innerText(),/Email delivery confirmed/);
+    }
+    const eventBase=Date.now();
+    for(const [offset,status,label] of [[1,'delivered','Email delivery confirmed'],[2,'bounced','Email bounced']]){
+      const event={type:'email.'+status,created_at:new Date(eventBase+offset*1000).toISOString(),data:{email_id:reference}};
+      const providerEventId='synthetic-browser857-'+marker+'-'+status;events.push(providerEventId);
+      const recorded=await recordResendProviderEvent(pool,{providerEventId,event,
+        payloadDigest:crypto.createHash('sha256').update(JSON.stringify(event)).digest('hex')});
+      assert.equal(recorded.matched,true);
+      for(const page of pages)await refresh(page,status,label);
+    }
+    await screenshot(pages[0],'merchant-email-bounced');
+    await screenshot(pages[1],'customer-email-bounced');
+    checks.push('Synthetic provider evidence through real private API/UI: unavailable → accepted (not delivered) → delivered → bounced; manual refresh, private document access and mobile fit');
+  }finally{
+    await pool.query("DELETE FROM notification_provider_events WHERE provider='resend' AND provider_event_id=ANY($1::text[])",[events]);
+    await pool.query(`UPDATE notification_deliveries SET status=$1,provider=$2,provider_reference=$3,
+      provider_status=$4,provider_last_event_at=$5,next_attempt_at=$6,updated_at=$7 WHERE id=$8`,
+      [original.status,original.provider,original.provider_reference,original.provider_status,
+        original.provider_last_event_at,original.next_attempt_at,original.updated_at,original.id]);
+  }
+  assert.equal((await pool.query("SELECT COUNT(*)::int n FROM notification_provider_events WHERE provider_event_id=ANY($1::text[])",[events])).rows[0].n,0);
+  const restored=(await pool.query('SELECT status,provider_reference FROM notification_deliveries WHERE id=$1',[original.id])).rows[0];
+  assert.equal(restored.status,original.status);assert.equal(restored.provider_reference,original.provider_reference);
+}
+
 try {
   browser = await chromium.launch({ headless: true,
     ...(process.env.SALES_DOCUMENTS_BROWSER_CHANNEL ? { channel: process.env.SALES_DOCUMENTS_BROWSER_CHANNEL } : {}),
@@ -334,6 +396,8 @@ try {
   await screenshot(customerPage, 'customer-archive');
   checks.push('Real Customer navigation and three private print popups; amounts, PH date, escaped text, no-store/CSP, guest/foreign denial and mobile fit');
 
+  await verifyDeliveryStatusUI(paid.document,[merchantPage,customerPage]);
+
   // Hold genuine list responses. Change the selected business through its real
   // authenticated endpoint, then prove those stale responses never paint A.
   await merchantPage.locator('.osdClose').click();
@@ -398,7 +462,8 @@ try {
   checks.push('Three real queued emails, zero external acceptance/push, unchanged economic row counts and no page errors');
   const result = { status: 'PASS', revision, ui_sha256: sourceHash, browser: browser.version(), viewport,
     gateway: 'full application on disposable loopback PostgreSQL', synthetic_data: true,
-    external_email_provider: 'disabled', physical_android: false, deployed_preview: false, production: false, checks };
+    external_email_provider: 'disabled', provider_status_evidence: 'synthetic, restored after assertions',
+    physical_android: false, deployed_preview: false, production: false, checks };
   if (evidence) writeFileSync(join(evidence, 'result.json'), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {
