@@ -12,7 +12,7 @@ const api = '/api/owner-phone-check';
 const runPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const screenOutcomes = new Set(['match','empty','unavailable','workspace','viewport','today','entry','history','layout','changed']);
 const screenFields = new Set(['todayCompletedSales','todayMoneyReceived','todaySalesSources','quickSaleButton','recentItem','recentAmount']);
-const layoutReasons = new Set(['clipped','overflow','covered']);
+const layoutReasons = new Set(['clipped','overflow','covered','offscreen']);
 const validRun = value => typeof value==='string'&&runPattern.test(value);
 const fail = (status,message) => Object.assign(new Error(message),{status});
 
