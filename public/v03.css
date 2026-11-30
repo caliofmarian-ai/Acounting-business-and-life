@@ -510,3 +510,5 @@
   #viewStock .stockToolDeck{grid-template-columns:minmax(0,1fr)}
   #viewStock .stockToolPanel{padding:9px}
 }
+
+#sellSubmit:disabled{background:#e2e8f0;color:#475569;box-shadow:none;cursor:not-allowed}

@@ -352,6 +352,7 @@ function invalidateMerchantReads(){
   for(const id of ['availableTotal','todaySales','todayProfit','bizExpenses','personalWithdrawals','moneyReceived','remittanceReceived','acctCash','acctGcash','acctBank','acctOther','dayStatusDate','openingCashShown','expectedCashShown','openResult','closeResult','profit7Totals','profit30Totals','analysis7Totals','analysis30Totals']){if($(id))$(id).textContent='Not loaded'}
   for(const id of ['budgetPersonalDaily','budgetPersonalWeekly','budgetBusinessDaily','budgetMinimum']){if($(id))$(id).value=''}
   inventoryLocationUi.reset();inventoryCountUi?.reset();inventoryScanUi.reset();
+  setQuickSaleProductState('loading');
   inventoryReadState('idle');
   resetStockTools();
 }
@@ -1492,9 +1493,32 @@ function productCard(p){
   d.innerHTML=`<div class="productTop"><div><strong>${esc(p.name)}</strong><small>${esc(p.category)} • Prepared recipe • ${p.active?'Active':'Inactive'}</small></div><strong>${money(p.selling_price)}</strong></div><div class="batchSummary">${batchCopy}</div><div class="productNumbers"><span>Ingredient cost <b>${money(p.estimated_unit_cost)}</b></span><span>Pickup direct cost <b>${money(pickupCost)}</b></span><span>Delivery direct cost <b>${money(deliveryCost)}</b></span></div><div class="recipeMini">${recipeCopy}</div><div class="recipeMini">Configured direct consumables / sold item: pickup ${money(pickup.direct_consumable_per_item||0)} • delivery ${money(delivery.direct_consumable_per_item||0)}${Number(pickup.direct_consumable_per_order||0)>0||Number(delivery.direct_consumable_per_order||0)>0?` • per-order consumables: pickup ${money(pickup.direct_consumable_per_order||0)} / delivery ${money(delivery.direct_consumable_per_order||0)}`:''}</div>${shortage.length?`<div class="shortageText">Low for one sale unit: ${shortage.map(x=>esc(x.item)).join(', ')}</div>`:''}<div class="productActions"><button class="miniBtn editProduct" type="button">Edit</button><button class="miniBtn editRecipe" type="button">Recipe</button><button class="miniBtn toggleProduct" type="button">${p.active?'Deactivate':'Activate'}</button></div>`;
   d.querySelector('.editProduct').onclick=()=>editProduct(p);d.querySelector('.editRecipe').onclick=()=>selectRecipeProduct(p.id);d.querySelector('.toggleProduct').onclick=()=>toggleProduct(p);return d;
 }
-function fillProductSelects(){
+function setQuickSaleProductState(state){
+  const select=$('sellProduct'),available=state==='ready';
+  select.disabled=!available;
+  $('sellSubmit').disabled=!available;
+  $('sellManageProducts').classList.toggle('hidden',state!=='empty');
+  $('sellRetryProducts').classList.toggle('hidden',state!=='error');
+  if(available)return;
+  const label=state==='loading'?'Loading prepared products…':state==='error'?'Products unavailable':'No active prepared products';
+  select.replaceChildren(new Option(label,''));
+  $('sellPreview').textContent=state==='empty'?'Add or activate a prepared product to record a sale.':
+    state==='error'?'Prepared products could not be loaded.':label;
+}
+function selectedQuickSaleProduct(){
+  const select=$('sellProduct');
+  if(select.disabled||!select.value)return null;
+  return products.find(p=>String(p.id)===select.value&&p.active&&(p.product_kind||'prepared_recipe')==='prepared_recipe');
+}
+function fillProductSelects(previousSaleProduct){
   const prepared=products.filter(p=>(p.product_kind||'prepared_recipe')==='prepared_recipe');
-  const active=prepared.filter(p=>p.active);$('sellProduct').innerHTML=active.length?active.map(p=>`<option value="${p.id}">${esc(p.name)} — ${money(p.selling_price)}</option>`).join(''):'<option value="">No active prepared products</option>';
+  const active=prepared.filter(p=>p.active);
+  const select=$('sellProduct');
+  if(active.length){
+    select.replaceChildren(...active.map(p=>new Option(p.name+' — '+money(p.selling_price),String(p.id))));
+    if(active.some(p=>String(p.id)===previousSaleProduct))select.value=previousSaleProduct;
+  }
+  setQuickSaleProductState(active.length?'ready':'empty');
   $('recipeProduct').innerHTML=prepared.length?prepared.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join(''):'<option value="">Create a prepared product first</option>';
   const removedSelect=$('preparedRemovalProduct');
   if(removedSelect){
@@ -1584,8 +1608,33 @@ async function loadProductAllergens(){
   renderProductAllergenSummary(summary);
 }
 
-async function loadProducts(){const isCurrent=merchantReadGuard(),rows=await cachedJson('/api/products','products');if(!isCurrent())return;products=rows;const prepared=products.filter(p=>(p.product_kind||'prepared_recipe')==='prepared_recipe');$('productList').replaceChildren(...(prepared.length?prepared.map(productCard):[emptyRow('Create the first prepared product.') ]));fillProductSelects();fillProductAllergenSelect();syncRecipeDraftFromSelected();if($('allergenProduct')?.value)await loadProductAllergens()}
-function updateSellPreview(){const p=products.find(x=>x.id===Number($('sellProduct').value));const q=Math.max(0,Number($('sellQty').value||1));if(!p){$('sellPreview').textContent='Create a menu product first.';return}const rev=p.selling_price*q,cost=p.estimated_unit_cost*q,gross=rev-cost;$('sellPreview').innerHTML=`Revenue <strong>${money(rev)}</strong> • ingredient cost <strong>${money(cost)}</strong> • estimated gross <strong class="${gross>=0?'positive':'negative'}">${money(gross)}</strong>`}
+async function loadProducts(){
+  const isCurrent=merchantReadGuard(),previousSaleProduct=$('sellProduct').value;
+  setQuickSaleProductState('loading');
+  let rows;
+  try{
+    rows=await cachedJson('/api/products','products');
+    if(!Array.isArray(rows))throw new Error('Invalid prepared product list.');
+  }catch(error){
+    if(isCurrent()&&!error.staleMerchantRead)setQuickSaleProductState('error');
+    throw error;
+  }
+  if(!isCurrent())return;
+  products=rows;
+  const prepared=rows.filter(p=>(p.product_kind||'prepared_recipe')==='prepared_recipe');
+  $('productList').replaceChildren(...(prepared.length?prepared.map(productCard):[emptyRow('Create the first prepared product.')]));
+  fillProductSelects(previousSaleProduct);
+  fillProductAllergenSelect();
+  syncRecipeDraftFromSelected();
+  if($('allergenProduct')?.value)await loadProductAllergens();
+}
+function updateSellPreview(){
+  const product=selectedQuickSaleProduct();
+  if(!product)return;
+  const quantity=Math.max(0,Number($('sellQty').value||1));
+  const revenue=product.selling_price*quantity,cost=product.estimated_unit_cost*quantity,gross=revenue-cost;
+  $('sellPreview').innerHTML=`Revenue <strong>${money(revenue)}</strong> • ingredient cost <strong>${money(cost)}</strong> • estimated gross <strong class="${gross>=0?'positive':'negative'}">${money(gross)}</strong>`;
+}
 function recipeState(){
   const yieldBase=toBase($('recipeYieldQty')?.value,$('recipeYieldUnit')?.value);
   const sellBase=toBase($('recipeSellQty')?.value,$('recipeSellUnit')?.value);
@@ -1932,9 +1981,12 @@ $('recipeSave').onclick=async()=>{const productId=Number($('recipeProduct').valu
 for(const id of ['stockPurchaseQty','stockPurchaseUnit','stockTotalCost','stockReorderQty','stockTargetQty'])$(id).addEventListener('input',stockPurchasePreview);
 $('stockPurchaseUnit').addEventListener('change',()=>{const u=$('stockPurchaseUnit').value,m=unitMeta(u);if(m)syncUnitSelect('stockReorderUnit',m.base);stockPurchasePreview()});
 stockPurchasePreview();
+$('sellRetryProducts').onclick=()=>loadProducts().catch(error=>{if(!error.staleMerchantRead)console.error(error)});
 $('sellProduct').onchange=updateSellPreview;$('sellQty').oninput=updateSellPreview;
 async function submitQuickSale(event){
   event.preventDefault();
+  const product=selectedQuickSaleProduct();
+  if(!product)return;
   const form=event.currentTarget;
   const write=beginInventoryWrite(form);
   if(!write)return;
@@ -1947,7 +1999,7 @@ async function submitQuickSale(event){
     let sale;
     try{
       sale=await api('/api/product-sales',{method:'POST',body:JSON.stringify({
-        product_id:Number($('sellProduct').value),quantity:Number($('sellQty').value),
+        product_id:Number(product.id),quantity:Number($('sellQty').value),
         account:$('sellAccount').value,note:$('sellNote').value
       })},{isCurrent:currentBusiness});
     }catch(error){
