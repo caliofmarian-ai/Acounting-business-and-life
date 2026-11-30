@@ -8,9 +8,11 @@ test('Customer gross confirmed payment history survives refund lifecycle in real
   assert.equal(process.env.PGHOST,'127.0.0.1');
   assert.equal(process.env.PGDATABASE,'abl_customer_money_ci');
   assert.equal(process.env.ABL_CUSTOMER_MONEY_CI,'1');
+  assert.ok(!process.env.DATABASE_URL,'A connection URL must not override the disposable local database');
   const pool=new pg.Pool({max:1,connectionTimeoutMillis:5000});
   const client=await pool.connect();
   try{
+    assert.equal(client.connection.stream.remoteAddress,'127.0.0.1','Database peer must be loopback');
     const {rows:[ctx]}=await client.query("SELECT current_database() db,current_setting('server_version_num')::integer version");
     assert.equal(ctx.db,'abl_customer_money_ci');
     assert.ok(ctx.version>=160000);
