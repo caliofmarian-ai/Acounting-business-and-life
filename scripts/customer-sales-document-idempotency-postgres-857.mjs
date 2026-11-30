@@ -69,7 +69,7 @@ try{
       unit_price_snapshot NUMERIC(12,2),line_total NUMERIC(12,2));
     CREATE TABLE order_payments(id BIGINT,order_id BIGINT,amount NUMERIC(12,2),account TEXT,method_code TEXT,
       provider_code TEXT,provider_reference TEXT,status TEXT,created_at TIMESTAMPTZ);
-    CREATE TABLE order_status_events(order_id BIGINT,from_status TEXT,to_status TEXT,note TEXT,created_at TIMESTAMPTZ);
+    CREATE TABLE order_status_events(id BIGSERIAL PRIMARY KEY,order_id BIGINT,from_status TEXT,to_status TEXT,note TEXT,created_at TIMESTAMPTZ);
     CREATE TABLE notification_events(id BIGSERIAL PRIMARY KEY,event_key TEXT UNIQUE,event_code TEXT,
       source_service TEXT,entity_type TEXT,entity_id TEXT,correlation_id TEXT,category TEXT,priority TEXT,
       mandatory BOOLEAN,email_default BOOLEAN,push_default BOOLEAN,data_json JSONB);
@@ -117,7 +117,8 @@ try{
     }
   }}));
   const key101='postgres_ambiguous_101';
-  assert.equal((await uncertain(101,key101)).status,503);
+  const firstAttempt=await uncertain(101,key101);
+  assert.equal(firstAttempt.status,503,firstAttempt.error?.message);
   await settle(101);
   const recovered=await uncertain(101,key101);
   assert.equal(recovered.status,202);assert.equal(recovered.body.document.paid,70);
