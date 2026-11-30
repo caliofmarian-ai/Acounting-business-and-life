@@ -1,72 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import vm from 'node:vm';
-import {orderReceivableAmount,ordersReceivableTotal} from '../public/orders-receivable-view.js';
-
-const source=readFileSync(new URL('../public/orders-ui.js',import.meta.url),'utf8').replace(/^import .*\n/,'');
-// A small DOM fixture parses the real rendered markup. No Orders rendering,
-// binder, request, authority or mutation implementation is replaced in this VM.
-class Element{
-  constructor(tag='div',attrs={}){this.tag=tag;this.attrs=attrs;this.children=[];this.parent=null;this.listeners={};this.style={};this._text='';this._value=null}
-  get id(){return this.attrs.id} set id(value){this.attrs.id=value}
-  get className(){return this.attrs.class||''} set className(value){this.attrs.class=value}
-  get classList(){return {contains:name=>this.className.split(' ').includes(name),add:name=>{if(!this.classList.contains(name))this.className+=' '+name},remove:name=>{this.className=this.className.split(' ').filter(x=>x!==name).join(' ')}}}
-  get dataset(){return Object.fromEntries(Object.entries(this.attrs).filter(([k])=>k.startsWith('data-')).map(([k,v])=>[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),v]))}
-  appendChild(child){child.parent=this;this.children.push(child);return child}
-  get innerHTML(){return this._html||''}
-  set innerHTML(html){this._html=html;this.children=[];this._text='';const stack=[this];
-    for(const token of html.match(/<[^>]*>|[^<]+/g)||[]){
-      if(token.startsWith('</')){if(stack.length>1)stack.pop();continue}
-      if(token.startsWith('<')){const tag=token.match(/^<([\w-]+)/)?.[1];if(!tag)continue;
-        const attrs={};for(const match of token.slice(tag.length+1,-1).matchAll(/([\w-]+)(?:="([^"]*)")?/g))attrs[match[1]]=match[2]??'';
-        const child=stack.at(-1).appendChild(new Element(tag,attrs));if(!['input','br','img','hr','meta','link'].includes(tag))stack.push(child);
-      }else stack.at(-1)._text+=token;
-    }
-  }
-  get textContent(){return this._text+this.children.map(c=>c.textContent).join('')} set textContent(value){this._text=value;this.children=[]}
-  get value(){if(this._value!==null)return this._value;if(this.tag==='select')return this.querySelector('option')?.value??'';return this.attrs.value??''} set value(value){this._value=String(value)}
-  get selectedOptions(){return this.querySelectorAll('option').filter(x=>x.value===this.value)}
-  matches(selector){if(selector.endsWith(':checked'))return this.attrs.checked!==undefined&&this.matches(selector.slice(0,-8));
-    if(selector.startsWith('#'))return this.id===selector.slice(1);if(selector.startsWith('.'))return this.classList.contains(selector.slice(1));
-    const attr=selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);if(attr)return this.attrs[attr[1]]!==undefined&&(attr[2]===undefined||this.attrs[attr[1]]===attr[2]);return this.tag===selector}
-  querySelectorAll(selector){return this.children.flatMap(child=>[...(child.matches(selector)?[child]:[]),...child.querySelectorAll(selector)])}
-  querySelector(selector){return this.querySelectorAll(selector)[0]||null}
-  closest(selector){return this.matches(selector)?this:this.parent?.closest(selector)||null}
-  addEventListener(name,listener){(this.listeners[name]??=[]).push(listener)}
-  insertAdjacentElement(_where,element){this.parent?.appendChild(element)}
-}
-async function flush(){for(let i=0;i<12;i++)await Promise.resolve()}
-function browser({business=1,account=6,role='merchant',known=true}={}){
-  const events=new Map(),body=new Element('body'),shell=body.appendChild(new Element('main',{id:'shell'}));
-  shell.appendChild(new Element('div',{class:'topbar'}));const board=shell.appendChild(new Element('section',{id:'ordersWorkspace',class:'hidden'}));
-  const backdrop=body.appendChild(new Element('div',{id:'orderModalBackdrop',class:'hidden'})),modal=backdrop.appendChild(new Element('div',{id:'orderModal'}));
-  const toast=body.appendChild(new Element('div',{id:'roleToast'}));
-  const document={readyState:'loading',hidden:false,body,createElement:tag=>new Element(tag),
-    getElementById:id=>body.querySelector('#'+id),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s),
-    addEventListener(name,callback){if(!events.has(name))events.set(name,[]);events.get(name).push(callback)}};
-  const state={account,role,business,session:'in-memory-test-session-A',authenticated:true,known};
-  const window={ABLSession:{authenticated:()=>state.authenticated,csrfToken:()=>state.session},
-    BusinessLifeAccounting:{getState:()=>({role:state.role,activeBusinessId:state.known?state.business:null,businesses:[{id:1},{id:2}]})},
-    BusinessLifeShell:{openFeatureWorkspace(){board.classList.remove('hidden');emit('abl:feature-workspace',{workspaceId:'ordersWorkspace',activeRole:state.role});return true},showActiveWorkspace(){}}};
-  function profile(patch={}){window.BusinessLifeProfileState={surface:'profile',activeRole:state.role,accountId:state.account,navigationEpoch:1,snapshot:{account:{id:state.account},businesses:[{id:1},{id:2}]},...patch}}
-  function emit(name,detail){for(const callback of events.get(name)||[])callback({detail})}
-  profile();const calls=[];
-  const context=vm.createContext({window,document,Intl,Date,Number,JSON,orderReceivableAmount,ordersReceivableTotal,confirm:()=>false,
-    alert:()=>assert.fail('unexpected alert'),setTimeout:()=>0,fetch:(path,options={})=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}))});
-  vm.runInContext(source,context);
-  const respond=(call,data=[],status=200)=>{assert.ok(call,'expected pending API call');call.resolve({ok:status<400,status,json:async()=>data})};
-  const pending=()=>calls.filter(c=>!c.done);
-  async function boardResponse(batch,label='CURRENT',opts={}){for(const call of batch){call.done=true;
-      if(call.path.includes('/products?'))respond(call,[{id:3,source_kind:'marketplace_product',name:label+' PRODUCT',category:'Food',selling_price:1,published:false,available:true}],opts.productsStatus??200);
-      else if(call.path.includes('/inventory?'))respond(call,[{id:8,item:label+' INVENTORY',unit:'unit',quantity:1}],opts.inventoryStatus??200);
-      else respond(call,[{id:9,order_number:label,order_status:'accepted',total:1,outstanding_amount:1,payment_status:'unpaid',fulfilment_method:'pickup',created_at:'2026-10-26T00:00:00Z',business_name:label}],opts.status??200);
-    }await flush()}
-  const globals=()=>vm.runInContext('({productsCache,productsLoadError,directSaleInventory,directSaleInventoryError,merchantBusinessId,ordersMode,pending:Boolean(ordersRequest)})',context);
-  async function open(){const task=context.openMerchantOrders();await flush();return {task,batch:pending()}}
-  async function switchBusiness(id){state.business=id;state.known=true;emit('abl:business-workspace-changed',{role:'merchant',activeBusinessId:id});await flush()}
-  return {context,state,window,document,board,backdrop,modal,toast,calls,pending,profile,emit,respond,boardResponse,globals,open,switchBusiness,boot:()=>context.boot()};
-}
+import {browser,flush,ready,submit,fillCounter,counterAck} from './helpers/orders-harness.js';
 
 for(const mode of ['merchant','customer']){
   test(`${mode} loading Back closes Orders and ignores the pending response`,async()=>{
@@ -167,16 +101,13 @@ test('hidden document response stays inert and visibility resumes one current lo
   b.document.hidden=false;b.emit('visibilitychange');await flush();assert.equal(b.calls.length,6);await b.boardResponse(b.calls.slice(3),'VISIBLE');assert.match(b.board.innerHTML,/VISIBLE/);
 });
 
-async function ready(b){await b.boot();const opened=await b.open();await b.boardResponse(opened.batch,'INITIAL');await opened.task}
-const submit={preventDefault(){}};
-function fillCounter(b){b.board.querySelector('[data-counter-product]').value='1';b.document.getElementById('counterCustomer').value='Test customer';b.document.getElementById('counterNote').value='Test note';return b.document.getElementById('counterOrderForm')}
 
 test('current counter creation preserves canonical item/business and refreshes past a pre-mutation read',async()=>{
   const b=browser();await ready(b);const form=fillCounter(b);const background=b.context.renderMerchantOrders(false);await flush();const stale=b.calls.slice(3);
   const mutation=form.onsubmit(submit);await flush();const post=b.calls.at(-1),body=JSON.parse(post.options.body);
-  assert.equal(post.path,'/api/orders/merchant/create');assert.equal(body.business_id,1);assert.deepEqual(body.items,[{product_id:3,source_kind:'marketplace_product',quantity:1,variant_id:null,modifier_option_ids:[]}]);
+  assert.equal(post.path,'/api/orders/merchant/create-intent');assert.equal(body.business_id,1);assert.deepEqual(body.items,[{product_id:3,source_kind:'marketplace_product',quantity:1,variant_id:null,modifier_option_ids:[]}]);
   await b.boardResponse(stale,'PRE-MUTATION');await background;assert.doesNotMatch(b.board.innerHTML,/PRE-MUTATION/);
-  b.respond(post,{id:10});await flush();const latest=b.calls.slice(7);assert.equal(latest.length,3);await b.boardResponse(latest,'CREATED');await mutation;
+  b.respond(post,counterAck(post),201);await flush();const latest=b.calls.slice(7);assert.equal(latest.length,3);await b.boardResponse(latest,'CREATED');await mutation;
   assert.match(b.board.innerHTML,/CREATED/);assert.equal(b.toast.textContent,'Order created.');
 });
 
@@ -233,7 +164,7 @@ test('visible refresh after session replacement clears old board without using p
 test('Refresh during current counter POST waits for its single fresh read instead of replacing the form',async()=>{
   const b=browser();await ready(b);const form=fillCounter(b),mutation=form.onsubmit(submit);await flush();const post=b.calls.at(-1);
   await b.context.renderMerchantOrders(true,true);assert.equal(b.calls.length,4);assert.equal(b.document.getElementById('counterOrderForm'),form);
-  b.respond(post,{id:10});await flush();assert.equal(b.calls.length,7);await b.boardResponse(b.calls.slice(4),'AFTER COMMIT');await mutation;assert.match(b.board.innerHTML,/AFTER COMMIT/);
+  b.respond(post,counterAck(post),201);await flush();assert.equal(b.calls.length,7);await b.boardResponse(b.calls.slice(4),'AFTER COMMIT');await mutation;assert.match(b.board.innerHTML,/AFTER COMMIT/);
 });
 
 test('inactive Orders visibility/feature/auth cleanup preserves another modal scroll lock',async()=>{
@@ -259,14 +190,14 @@ test('accounting cache from a different account cannot select a business outside
 
 test('current failed counter submit shows error and permits an explicit retry without session changes',async()=>{
   const b=browser();await ready(b);const form=fillCounter(b);let mutation=form.onsubmit(submit);await flush();b.respond(b.calls.at(-1),{error:'Not enough stock'},409);await mutation;
-  assert.equal(b.document.getElementById('counterMessage').textContent,'Not enough stock');assert.equal(b.state.authenticated,true);mutation=form.onsubmit(submit);await flush();b.respond(b.calls.at(-1),{id:10});await flush();await b.boardResponse(b.calls.slice(5),'RETRIED');await mutation;assert.match(b.board.innerHTML,/RETRIED/);
+  assert.match(b.document.getElementById('counterMessage').textContent,/Not enough stock.*result is unconfirmed/);assert.equal(b.state.authenticated,true);mutation=form.onsubmit(submit);await flush();b.respond(b.calls.at(-1),counterAck(b.calls.at(-1)),201);await flush();await b.boardResponse(b.calls.slice(5),'RETRIED');await mutation;assert.match(b.board.innerHTML,/RETRIED/);
 });
 
 test('duplicate submit and different-form writes cannot release or overtake a pending mutation',async()=>{
   const b=browser();await ready(b);const counter=fillCounter(b),mutation=counter.onsubmit(submit);await flush();const post=b.calls.at(-1);
   await counter.onsubmit(submit);b.document.getElementById('ordersDirectName').value='Private product';b.document.getElementById('ordersDirectPrice').value='2';await b.document.getElementById('ordersDirectProductForm').onsubmit(submit);
   await b.context.renderMerchantOrders(true,true);await b.context.openMerchantOrders();assert.equal(b.calls.length,4);assert.equal(b.document.getElementById('counterOrderForm'),counter);
-  b.respond(post,{id:10});await flush();await b.boardResponse(b.calls.slice(4),'AFTER COUNTER');await mutation;assert.equal(b.calls.length,7);assert.match(b.board.innerHTML,/AFTER COUNTER/);
+  b.respond(post,counterAck(post),201);await flush();await b.boardResponse(b.calls.slice(4),'AFTER COUNTER');await mutation;assert.equal(b.calls.length,7);assert.match(b.board.innerHTML,/AFTER COUNTER/);
   const productMutation=b.document.getElementById('ordersDirectProductForm').onsubmit(submit);await flush();assert.equal(b.calls.at(-1).path,'/api/merchant/storefront/products');b.respond(b.calls.at(-1),{id:20});await flush();await b.boardResponse(b.calls.slice(8),'AFTER PRODUCT');await productMutation;
 });
 

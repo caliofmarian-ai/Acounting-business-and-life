@@ -1,0 +1,68 @@
+name: Merchant Counter Order UI 910
+on:
+  pull_request:
+    paths:
+      - 'public/orders-ui.js'
+      - 'public/orders.css'
+      - 'public/orders-receivable-view.js'
+      - 'tests/helpers/orders-harness.js'
+      - 'tests/orders-request-context.test.js'
+      - 'tests/merchant-counter-catalog.test.js'
+      - 'tests/merchant-counter-order-intent-ui-910.test.js'
+      - 'scripts/merchant-counter-order-browser-910.mjs'
+      - '.github/workflows/merchant-counter-order-ui-910.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: counter-order-ui-910-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  source-and-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Assert literal checkout revision
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Current source, context and Catalog option regressions
+        run: node --test tests/orders-request-context.test.js tests/merchant-counter-order-intent-ui-910.test.js tests/merchant-counter-catalog.test.js
+      - name: Check out the confirmed original counter defect
+        uses: actions/checkout@v4
+        with:
+          ref: 96063d94d1a9cbebbdb6f697cde7c878b1793bdf
+          path: original-source
+          persist-credentials: false
+      - name: Verify semantic lost-response reproduction against original source
+        env:
+          ABL_ORDERS_SOURCE: ${{ github.workspace }}/original-source/public/orders-ui.js
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {spawnSync} from 'node:child_process';
+          const run=spawnSync(process.execPath,['--test','--test-name-pattern=^uncertain counter retry retains the original key and body after a lost reply$','tests/merchant-counter-order-intent-ui-910.test.js'],{encoding:'utf8',env:process.env});
+          const output=run.stdout+'\n'+run.stderr;
+          assert.equal(run.status,1,'the original source must reproduce the semantic defect');
+          assert.match(output,/# fail 1\b/);
+          assert.match(output,/the retried body must remain the original instruction/);
+          console.log('BASELINE_REPRO_PASS: actual original source retries the changed payload after a lost reply; this check does not depend on endpoint names.');
+          NODE
+      - name: Native Chrome actual Orders controls and mobile fault journeys
+        run: node scripts/merchant-counter-order-browser-910.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: merchant-counter-order-ui-910
+          path: artifacts/counter-order-910/
+          if-no-files-found: warn
+          retention-days: 7

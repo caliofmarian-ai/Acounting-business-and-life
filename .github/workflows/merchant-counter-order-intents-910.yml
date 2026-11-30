@@ -1,0 +1,69 @@
+name: Owner counter order intents PostgreSQL 910
+
+on:
+  pull_request:
+    paths:
+      - 'merchant-counter-order-intent-910.js'
+      - 'server-orders.js'
+      - 'merchant-counter-catalog-core.js'
+      - 'order-stock-reservation.js'
+      - 'orders-read-core.js'
+      - 'qa-merchant-counter-orders-v1.js'
+      - 'auth-session-core.js'
+      - 'session-cookie-core.js'
+      - 'tests/merchant-counter-order-intent-910.pg.test.js'
+      - '.github/workflows/merchant-counter-order-intents-910.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  counter-postgres-http:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: abl_counter_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d abl_counter_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      COUNTER_ORDER_TEST_ISOLATED: '1'
+      COUNTER_ORDER_TEST_DB_URL: postgres://postgres:postgres@127.0.0.1:5432/abl_counter_ci
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Assert literal PR or dispatch source revision
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install the repository npm version
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/npm-counter-910" npm@10.8.2
+          echo "$RUNNER_TEMP/npm-counter-910/bin" >> "$GITHUB_PATH"
+      - run: npm ci
+      - name: Parse the exact backend source
+        run: |
+          node --check merchant-counter-order-intent-910.js
+          node --check server-orders.js
+          node --check qa-merchant-counter-orders-v1.js
+          node --check tests/merchant-counter-order-intent-910.pg.test.js
+      - name: Preserve canonical catalog, staff and route contracts
+        run: node --test tests/merchant-counter-catalog.test.js tests/merchant-team-order-confirm.test.js tests/runtime-consolidation-orders-v13.test.js
+      - name: Real HTTP and PostgreSQL intent concurrency, recovery and authority
+        run: node --test tests/merchant-counter-order-intent-910.pg.test.js
