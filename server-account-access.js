@@ -125,5 +125,5 @@ export function registerStaffAccountAccessRoutes(app, { pool, json, identity, re
   app.get('/admin/account-access', accountAccessHeaders, authorize, (_req, res) => res.sendFile('staff.html', { root: assets }), accountAccessError);
   app.get(staffPath, accountAccessHeaders, authorize, run(req => listAccountAccess(pool, req.accountAccessActor, { before: req.query.before, status: req.query.status || 'new' })), accountAccessError);
   app.get(`${staffPath}/:id`, accountAccessHeaders, authorize, run(req => readAccountAccess(pool, req.accountAccessActor, req.params.id)), accountAccessError);
-  app.post(`${staffPath}/:id/triage`, accountAccessHeaders, authorize, parse, run(req => triageAccountAccess(pool, req.accountAccessActor, req.params.id, req.body)), accountAccessError);
+  app.post(`${staffPath}/:id/triage`, accountAccessHeaders, authorize, parse, authorize, run(req => triageAccountAccess(pool, req.accountAccessActor, req.params.id, req.body)), accountAccessError);
 }

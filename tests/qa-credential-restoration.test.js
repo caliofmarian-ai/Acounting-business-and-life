@@ -31,6 +31,8 @@ function fixture({credentials=saved(),query=async()=>({rowCount:1}),runWave=asyn
     qaAcceptanceConfig:()=>({enabled:true,wave,secret:'synthetic-fixture-secret'}),
     CUSTOMER_SALES_DOCUMENTS_857_WAVE:wave,
     runCustomerSalesDocuments857Acceptance:runWave,
+    MERCHANT_TEAM_TERMINAL_863_WAVE:'merchant_team_terminal_863',
+    runMerchantTeamTerminal863Acceptance(){throw new Error('The sales restoration fixture must not start another acceptance wave');},
     MERCHANT_ALIAS:'merchant@example.test',CUSTOMER_ALIAS:'customer@example.test',
     qaAccountSession(){throw new Error('The isolated runner must not authenticate');},
     ensureActiveRole(){throw new Error('The isolated runner must not change profiles');},

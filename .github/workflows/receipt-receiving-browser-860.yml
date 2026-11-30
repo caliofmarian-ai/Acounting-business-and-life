@@ -1,0 +1,139 @@
+name: Receipt Receiving Browser 860
+
+on:
+  pull_request:
+    paths:
+      - 'receipt-receiving-core-860.js'
+      - 'receipt-receiving-routes-860.js'
+      - 'inventory-purchase-transaction.js'
+      - 'inventory-purchase-intent-core.js'
+      - 'receipt-intelligence-core.js'
+      - 'receipt-intelligence-routes.js'
+      - 'receipt-receiving-preflight.js'
+      - 'public/receipt-intelligence-ui.js'
+      - 'public/receipt-receiving-ui.js'
+      - 'public/business-accounting-ui.js'
+      - 'public/shell.js'
+      - 'public/session-security.js'
+      - 'server-auth.js'
+      - 'server-business-accounting.js'
+      - 'scripts/receipt-receiving-browser-860.mjs'
+      - '.github/workflows/receipt-receiving-browser-860.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'receipt-receiving-core-860.js'
+      - 'receipt-receiving-routes-860.js'
+      - 'inventory-purchase-transaction.js'
+      - 'inventory-purchase-intent-core.js'
+      - 'receipt-intelligence-core.js'
+      - 'receipt-intelligence-routes.js'
+      - 'receipt-receiving-preflight.js'
+      - 'public/receipt-intelligence-ui.js'
+      - 'public/receipt-receiving-ui.js'
+      - 'public/business-accounting-ui.js'
+      - 'public/shell.js'
+      - 'public/session-security.js'
+      - 'server-auth.js'
+      - 'server-business-accounting.js'
+      - 'scripts/receipt-receiving-browser-860.mjs'
+      - '.github/workflows/receipt-receiving-browser-860.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: receipt-receiving-browser-860-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: abl_receipt_receiving_browser_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d abl_receipt_receiving_browser_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TZ: UTC
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: abl_receipt_receiving_browser_ci
+      TOKEN_SECRET: ci-receipt-receiving-session-key-not-for-production
+      SUPER_ADMIN_MFA_ENCRYPTION_KEY: ci-receipt-receiving-factor-key-not-for-production
+      APP_PIN: '0000'
+      NODE_ENV: test
+      APP_ENV: test
+      PORT: '3000'
+      PAYMONGO_MODE: test
+      PAYMONGO_LIVE_ENABLED: 'false'
+      AUTH_EMAIL_PROVIDER: disabled
+      RECEIPT_AI_ENABLED: '0'
+      RAILWAY_SERVICE_NAME: accounting-receipt-receiving-browser-ci
+      RAILWAY_GIT_COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      RECEIPT_RECEIVING_BROWSER_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      RECEIPT_RECEIVING_BROWSER_CHANNEL: chrome
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Assert literal checkout revision
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Pin npm in an isolated runner prefix
+        shell: bash
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/npm" npm@10.8.2
+          echo "$RUNNER_TEMP/npm/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/npm/bin/npm" --version
+      - run: npm ci
+      - name: Check browser harness syntax
+        run: node --check scripts/receipt-receiving-browser-860.mjs
+      - name: Install isolated browser tooling
+        run: |
+          npm install --prefix "$RUNNER_TEMP/receipt-receiving-browser" --no-package-lock --ignore-scripts playwright@1.58.2
+          google-chrome --version
+      - name: Start full gateway with providers disabled
+        run: |
+          npm start > "$RUNNER_TEMP/receipt-receiving-gateway.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/receipt-receiving-gateway.pid"
+          for attempt in $(seq 1 120); do
+            if curl --fail --silent http://127.0.0.1:3000/health > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          tail -n 80 "$RUNNER_TEMP/receipt-receiving-gateway.log"
+          exit 1
+      - name: Verify actual mobile receipt review and stock receiving
+        env:
+          RECEIPT_RECEIVING_BROWSER_MODULE: ${{ runner.temp }}/receipt-receiving-browser/node_modules/playwright/index.mjs
+          RECEIPT_RECEIVING_BROWSER_EVIDENCE_DIR: ${{ runner.temp }}/receipt-receiving-browser-evidence
+        run: node scripts/receipt-receiving-browser-860.mjs
+      - name: Preserve synthetic screenshots and result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: receipt-receiving-browser-evidence-860
+          path: ${{ runner.temp }}/receipt-receiving-browser-evidence
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Stop isolated gateway
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/receipt-receiving-gateway.pid"; then
+            kill "$(cat "$RUNNER_TEMP/receipt-receiving-gateway.pid")" || true
+          fi

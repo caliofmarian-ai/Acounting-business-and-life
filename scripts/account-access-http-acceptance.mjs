@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import express from 'express';
@@ -51,7 +52,18 @@ try {
   let publicEnabled=false;
   registerPublicAccountAccessRoutes(app,{pool,json:express.json,secret:()=>secret,enabled:()=>publicEnabled});
   app.use(sessionSecurityMiddleware);
-  registerStaffAccountAccessRoutes(app,{pool,json:express.json,identity,requireAdminPermission});
+  // Test-only observation of entry into the real bounded parser. It proves the
+  // initial native authorization finished before the client releases its body.
+  let staffBodyAdmission=null;
+  const observedStaffJson=options=>{
+    const parse=express.json(options);
+    return (req,res,next)=>{
+      const admitted=staffBodyAdmission;
+      if(admitted){staffBodyAdmission=null;admitted();}
+      return parse(req,res,next);
+    };
+  };
+  registerStaffAccountAccessRoutes(app,{pool,json:observedStaffJson,identity,requireAdminPermission});
   server=app.listen(0,'127.0.0.1');await once(server,'listening');
   const base='http://127.0.0.1:'+server.address().port;
   const publicHeaders={'Content-Type':'application/json','X-Account-Access-Request':'1',Origin:base};
@@ -149,6 +161,69 @@ try {
       assert.equal((await staff('/1/triage','qa-owner',{status:'closed',note:'Must roll back',revision:3})).status,503);
       assert.equal((await pool.query('SELECT status,revision FROM guest_account_access_requests WHERE id=1')).rows[0].status,'reviewing');
     }finally{await pool.query('ALTER TABLE admin_audit_events_unavailable RENAME TO admin_audit_events');}
+  });
+  await check('staff triage rechecks revoked permission after delayed body; allowed control still succeeds',async()=>{
+    const setPermission=status=>pool.query(
+      "UPDATE admin_permission_grants SET status=$1 WHERE assignment_id IN(SELECT id FROM platform_admin_assignments WHERE account_id=2) AND permission_code='support.manage'",[status]);
+    const snapshot=async()=>({
+      row:(await pool.query('SELECT status,revision,staff_note,updated_at FROM guest_account_access_requests WHERE id=1')).rows[0],
+      audits:(await pool.query("SELECT COUNT(*)::int n FROM admin_audit_events WHERE event_code='account_access_request_triaged'")).rows[0].n
+    });
+    async function delayedTriage(payload,whileBodyPending){
+      const body=JSON.stringify(payload),csrf='s'.repeat(40);
+      let req,timer;
+      const admitted=new Promise(resolve=>{staffBodyAdmission=resolve;});
+      const response=new Promise((resolve,reject)=>{
+        req=httpRequest(base+'/api/admin/account-access/1/triage',{
+          method:'POST',headers:{
+            'Content-Type':'application/json','Content-Length':Buffer.byteLength(body),
+            Cookie:'__Host-abl_session=qa-country; __Host-abl_csrf='+csrf,'X-CSRF-Token':csrf
+          }
+        },res=>{
+          let text='';res.setEncoding('utf8');
+          res.on('data',chunk=>{text+=chunk;});
+          res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(text)}));
+          res.on('error',reject);
+        });
+        req.on('error',reject);
+        req.setTimeout(5000,()=>req.destroy(new Error('Delayed triage response timeout')));
+        req.flushHeaders();
+      });
+      try{
+        await Promise.race([
+          admitted,
+          response.then(()=>{throw new Error('Response before staff parser admission');}),
+          new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Staff parser admission timeout')),5000);})
+        ]);
+        clearTimeout(timer);
+        await whileBodyPending();
+        req.end(body);
+        return await response;
+      }finally{
+        clearTimeout(timer);staffBodyAdmission=null;
+        req?.destroy();await response.catch(()=>{});
+      }
+    }
+    await setPermission('active');
+    try{
+      const before=await snapshot();
+      const revoked=await delayedTriage({status:'closed',note:'Synthetic rejected delayed note',revision:before.row.revision},async()=>{
+        await setPermission('revoked');
+        assert.equal((await staff('','qa-country')).status,403);
+      });
+      assert.equal(revoked.status,403);
+      assert.equal(revoked.body.code,'ACCOUNT_ACCESS_FORBIDDEN');
+      assert.deepEqual(await snapshot(),before);
+      await setPermission('active');
+      const allowed=await delayedTriage({status:'reviewing',note:'Synthetic allowed delayed note',revision:before.row.revision},async()=>{});
+      assert.equal(allowed.status,200);
+      assert.equal(allowed.body.revision,before.row.revision+1);
+      const after=await snapshot();
+      assert.equal(after.row.status,'reviewing');
+      assert.equal(after.row.staff_note,'Synthetic allowed delayed note');
+      assert.equal(after.row.revision,before.row.revision+1);
+      assert.equal(after.audits,before.audits+1);
+    }finally{await setPermission('revoked');}
   });
   await check('PostgreSQL atomic quotas hold under concurrent submissions',async()=>{
     await clear();const attempts=await Promise.allSettled(Array.from({length:10},(_,i)=>submitAccountAccess(pool,valid({message:'Synthetic concurrent request number '+i}),{secret,source:'source-'+i})));

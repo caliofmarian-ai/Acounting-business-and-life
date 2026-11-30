@@ -475,7 +475,12 @@ function documentRouteHarness({pool,identity}){
     get:(path,...handlers)=>{registered[path]=handlers.at(-1)},
     post:(path,...handlers)=>{registered[path]=handlers.at(-1)}
   };
-  registerCustomerSalesDocumentRoutes({app,pool,identity,body:(_req,_res,next)=>next()});
+  // These legacy tests exercise document/session boundaries. Delivery-specific
+  // query results and late-read races have their own suite; no send fixtures
+  // are implied by the existing document-only mocks.
+  const documentPool={...pool,query:(sql,...args)=>sql.includes('latest.id AS send_id')
+    ?Promise.resolve({rowCount:0,rows:[]}):pool.query(sql,...args)};
+  registerCustomerSalesDocumentRoutes({app,pool:documentPool,identity,body:(_req,_res,next)=>next()});
   return async (path,req={})=>{
     let error=null,response=null;
     const res={
