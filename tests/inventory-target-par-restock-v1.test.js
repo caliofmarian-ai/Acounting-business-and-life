@@ -5,6 +5,7 @@ import {deriveStockPurchase} from '../merchant-catalog-core.js';
 import {reorderPackSuggestion} from '../supplier-sourcing-core.js';
 
 const accounting=readFileSync(new URL('../server-business-accounting.js',import.meta.url),'utf8');
+const purchase=readFileSync(new URL('../inventory-purchase-transaction.js',import.meta.url),'utf8');
 const sourcing=readFileSync(new URL('../server-supplier-sourcing-v4.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 const ui=readFileSync(new URL('../public/v03.js',import.meta.url),'utf8');
@@ -43,7 +44,8 @@ test('reorder suggestion triggers on alert but replenishes to target',()=>{
 
 test('Inventory schema and APIs persist threshold and Target Par independently',()=>{
   assert.match(accounting,/target_level NUMERIC\(14,4\) NOT NULL DEFAULT 0/);
-  assert.match(accounting,/target_level=CASE WHEN \$11>0 THEN \$11 ELSE target_level END/);
+  assert.match(accounting,/writeInventoryPurchase\(client,\{\s*businessId:ctx\.business\.id,accountId:ctx\.me\.account\.id,prepared\s*\}\)/);
+  assert.match(purchase,/target_level=CASE WHEN \$11>0 THEN \$11 ELSE target_level END/);
   assert.match(accounting,/app\.put\('\/api\/inventory\/:id\/reorder-settings'/);
   assert.match(accounting,/Restock target must be equal to or higher than the low-stock alert level/);
 });

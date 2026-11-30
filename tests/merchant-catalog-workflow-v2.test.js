@@ -6,9 +6,11 @@ const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 
 test('Merchant accounting exposes purchase-based stock intake and batch recipes',()=>{
   const server=read('server-business-accounting.js');
+  const purchase=read('inventory-purchase-transaction.js');
   assert.match(server,/\/api\/inventory\/purchase/);
-  assert.match(server,/weightedAverageUnitCost/);
-  assert.match(server,/'inventory_purchase'/);
+  assert.match(server,/writeInventoryPurchase\(client,\{\s*businessId:ctx\.business\.id,accountId:ctx\.me\.account\.id,prepared\s*\}\)/);
+  assert.match(purchase,/weightedAverageUnitCost/);
+  assert.match(purchase,/'inventory_purchase'/);
   assert.match(server,/\/api\/products\/:id\/recipe-batch/);
   assert.match(server,/product_recipe_batches/);
   assert.match(server,/recipe_batch_components/);

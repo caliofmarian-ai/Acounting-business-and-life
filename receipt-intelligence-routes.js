@@ -7,6 +7,7 @@ import {
 } from './receipt-intelligence-core.js';
 import {receiptVisionConfig,extractReceiptImage} from './receipt-intelligence-provider.js';
 import {buildReceiptReceivingPreflight} from './receipt-receiving-preflight.js';
+import {ensureReceiptReceivingSchema} from './receipt-receiving-core-860.js';
 
 const {exactProfileBusiness}=supplierDomainV2Internals;
 const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status})};
@@ -68,6 +69,7 @@ export async function ensureReceiptIntelligenceSchema(pool){
       PRIMARY KEY(business_id,supplier_key,alias)
     );
   `);
+  await ensureReceiptReceivingSchema(pool);
   return{ready:true};
 }
 async function scope(pool,identity,req,body=false){
