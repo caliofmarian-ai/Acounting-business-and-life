@@ -299,6 +299,48 @@ async function createOrFind(pool,{order,actor}){
   const row=await pool.query('SELECT * FROM customer_sales_documents WHERE order_id=$1 AND source_sha256=$2',[order.id,hash]);
   return row.rows[0];
 }
+// A transport retry belongs to an order, not to whichever economic snapshot
+// happens to be current when it arrives. Serialize before reading the order
+// and use the persisted send -> document relationship to recover its first
+// snapshot. Acquire a session lock BEFORE the repeatable-read transaction:
+// a waiter must see the preceding send's commit when it eventually reads.
+async function withLockedDocumentOrder(pool,orderId,work){
+  const client=await pool.connect(),lockKey='customer-sales-document-order:'+orderId;
+  let acquired=false,lockTransactionOpen=false,discard=null;
+  // All nested snapshot/queue/emitter transactions reuse this one physical
+  // connection. Waiting senders must not exhaust the pool while the lock
+  // holder waits for another connection to finish its operation.
+  const query=(...args)=>client.query(...args);
+  const scopedPool={query,connect:async()=>({query,release(){}})};
+  try{
+    // Bound contention without changing settings for a future pool borrower.
+    // The session lock survives this short transaction; SET LOCAL does not.
+    await query('BEGIN');
+    lockTransactionOpen=true;
+    await query("SET LOCAL lock_timeout = '5s'");
+    await query('SELECT pg_advisory_lock(hashtextextended($1,0))',[lockKey]);
+    acquired=true;
+    await query('COMMIT');
+    lockTransactionOpen=false;
+    return await work(scopedPool);
+  }catch(e){
+    if(lockTransactionOpen)await query('ROLLBACK').catch(rollbackError=>{discard=rollbackError});
+    // An uncertain lock acquisition cannot return a possibly locked session.
+    if(!acquired)discard=e;
+    if(e.code==='55P03')throw err(503,'Document email request is busy; retry with the same request key');
+    throw e;
+  }finally{
+    if(acquired){
+      try{
+        const unlocked=await query('SELECT pg_advisory_unlock(hashtextextended($1,0)) AS unlocked',[lockKey]);
+        if(unlocked.rows[0]?.unlocked!==true)discard=new Error('Document order lock was not released');
+      }catch(e){discard=e}
+    }
+    // Destroying a connection on an uncertain unlock releases its session
+    // locks instead of leaking them to an unrelated future pool borrower.
+    client.release(discard);
+  }
+}
 async function queueDocument(pool,{document,actor,requestKey,authorize,emit=emitNotificationEvent}){
   if(typeof authorize!=='function')throw new Error('Current Merchant authorization is required before email queueing');
   const customerId=id(document.customer_account_id),client=await pool.connect();
@@ -443,37 +485,54 @@ export function registerCustomerSalesDocumentRoutes({app,pool,body,identity}){
       const orderId=id(req.params.id,'Order');
       const ownOrder=await pool.query('SELECT id FROM orders WHERE id=$1 AND business_id=$2',[orderId,businessId]);
       if(!ownOrder.rowCount)throw err(404,'Order not found for this Merchant');
-      const order=await readConsistentOrderForDocument(pool,orderId);
-      if(!order||Number(order.business_id)!==businessId)throw err(404,'Order not found for this Merchant');
-      if(!order.customer_account_id)throw err(422,'Only registered Customers may receive an email document');
-      const customer=await pool.query('SELECT email,email_verified_at FROM accounts WHERE id=$1',[order.customer_account_id]);
-      const verifiedRecipientEmail=String(customer.rows[0]?.email??'').trim();
-      if(!customer.rowCount||!customer.rows[0].email_verified_at||
-        verifiedRecipientEmail.length>200||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedRecipientEmail))
-        throw err(409,'Customer verified email is required for receipt email');
-      // Merchant authority AND the intended Customer's verified email must remain
-      // unchanged across document inserts and a potentially long queue row-lock wait.
-      // The notification worker still independently controls eventual delivery.
-      const requireCurrentSender=async()=>{
-        await requireCurrentDocumentReader(req,identity,actor,pool);
-        await requireMerchantBusiness(pool,actor,businessId);
-        // Binding to a business is not evidence that it is still the selected
-        // workspace: the same Merchant may switch A -> B while this send waits.
-        const selected=await pool.query(
-          "SELECT business_id FROM account_business_preferences WHERE account_id=$1 AND role='merchant'",
-          [actor]
-        );
-        if(Number(selected.rows[0]?.business_id)!==businessId)
-          throw err(409,'Merchant business changed; reopen documents before sending');
-        const current=await pool.query('SELECT email,email_verified_at FROM accounts WHERE id=$1',[order.customer_account_id]);
-        if(!current.rowCount||!current.rows[0].email_verified_at||
-          String(current.rows[0].email??'').trim()!==verifiedRecipientEmail)
-          throw err(409,'Customer verified email changed; reopen documents before sending');
-      };
-      await requireCurrentSender();
-      const document=await createOrFind(pool,{order,actor});
-      await requireCurrentSender();
-      const result=await queueDocument(pool,{document,actor,requestKey,authorize:requireCurrentSender});
+      const {document,result}=await withLockedDocumentOrder(pool,orderId,async lockedPool=>{
+        await requireCurrentDocumentReader(req,identity,actor,lockedPool,null,businessId);
+        const previous=await lockedPool.query(`
+          SELECT d.*,s.sent_by_account_id AS request_actor FROM customer_sales_document_sends s
+          JOIN customer_sales_documents d ON d.id=s.document_id
+          WHERE d.order_id=$1 AND d.business_id=$2
+            AND s.client_request_key=$3
+          ORDER BY s.created_at,s.id LIMIT 1
+        `,[orderId,businessId,requestKey]);
+        const pinned=previous.rows[0];
+        if(pinned&&Number(pinned.request_actor)!==actor)
+          throw err(409,'Request key belongs to another Merchant operator');
+        // Replay original evidence even if the order has since received a
+        // payment or been cancelled. A new key still validates current Order
+        // eligibility and can never turn a cancelled order into a new receipt.
+        const order=pinned
+          ?{id:pinned.order_id,business_id:pinned.business_id,customer_account_id:pinned.customer_account_id}
+          :await readConsistentOrderForDocument(lockedPool,orderId);
+        if(!order||Number(order.business_id)!==businessId)throw err(404,'Order not found for this Merchant');
+        if(!order.customer_account_id)throw err(422,'Only registered Customers may receive an email document');
+        const customer=await lockedPool.query('SELECT email,email_verified_at FROM accounts WHERE id=$1',[order.customer_account_id]);
+        const verifiedRecipientEmail=String(customer.rows[0]?.email??'').trim();
+        if(!customer.rowCount||!customer.rows[0].email_verified_at||
+          verifiedRecipientEmail.length>200||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedRecipientEmail))
+          throw err(409,'Customer verified email is required for receipt email');
+        // Reauthorize both fresh sends and pinned retries after any lock wait.
+        // These checks run outside the snapshot transaction and see current
+        // membership, selected workspace and verified recipient authority.
+        const requireCurrentSender=async()=>{
+          await requireCurrentDocumentReader(req,identity,actor,lockedPool);
+          await requireMerchantBusiness(lockedPool,actor,businessId);
+          const selected=await lockedPool.query(
+            "SELECT business_id FROM account_business_preferences WHERE account_id=$1 AND role='merchant'",
+            [actor]
+          );
+          if(Number(selected.rows[0]?.business_id)!==businessId)
+            throw err(409,'Merchant business changed; reopen documents before sending');
+          const current=await lockedPool.query('SELECT email,email_verified_at FROM accounts WHERE id=$1',[order.customer_account_id]);
+          if(!current.rowCount||!current.rows[0].email_verified_at||
+            String(current.rows[0].email??'').trim()!==verifiedRecipientEmail)
+            throw err(409,'Customer verified email changed; reopen documents before sending');
+        };
+        await requireCurrentSender();
+        const document=pinned||await createOrFind(lockedPool,{order,actor});
+        await requireCurrentSender();
+        const result=await queueDocument(lockedPool,{document,actor,requestKey,authorize:requireCurrentSender});
+        return{document,result};
+      });
       res.status(result.already_queued?200:202).json({
         document:documentPublic(document),
         delivery_status:result.attempt.queue_status,

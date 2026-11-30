@@ -3,8 +3,15 @@ on:
   pull_request:
     paths:
       - 'customer-sales-documents.js'
+      - 'public/order-sales-documents-ui.js'
       - 'tests/customer-sales-documents-v1.test.js'
+      - 'tests/customer-sales-documents-idempotency.test.js'
+      - 'tests/qa-customer-sales-documents-857.test.js'
+      - 'tests/qa-credential-restoration.test.js'
+      - 'qa-customer-sales-documents-857.js'
+      - 'qa-acceptance.js'
       - 'scripts/customer-sales-document-snapshot-postgres-857.mjs'
+      - 'scripts/customer-sales-document-idempotency-postgres-857.mjs'
       - '.github/workflows/customer-sales-documents-exact-head-857.yml'
 permissions:
   contents: read
@@ -30,6 +37,7 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     env:
+      TZ: UTC
       PGHOST: 127.0.0.1
       PGPORT: '5432'
       PGUSER: postgres
@@ -52,8 +60,14 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node --check customer-sales-documents.js
+          node --check public/order-sales-documents-ui.js
           node --check tests/customer-sales-documents-v1.test.js
-          node --test tests/customer-sales-documents-v1.test.js
+          node --check qa-customer-sales-documents-857.js
+          node --check qa-acceptance.js
+          node --test tests/customer-sales-documents-v1.test.js tests/customer-sales-documents-idempotency.test.js tests/qa-customer-sales-documents-857.test.js tests/qa-credential-restoration.test.js
           node --check scripts/customer-sales-document-snapshot-postgres-857.mjs
+          node --check scripts/customer-sales-document-idempotency-postgres-857.mjs
       - name: Real isolated PostgreSQL order snapshot and concurrent payment evidence
         run: node scripts/customer-sales-document-snapshot-postgres-857.mjs
+      - name: Real isolated PostgreSQL retry and concurrent email queue evidence
+        run: node scripts/customer-sales-document-idempotency-postgres-857.mjs

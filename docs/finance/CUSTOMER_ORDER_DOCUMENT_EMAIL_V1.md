@@ -17,8 +17,9 @@ A Merchant may send the registered Customer a private order/payment record by em
 ## Email delivery
 - Merchant must be authenticated, active in Merchant role, authorized for the requested exact business and bound via membership.
 - Source Order must belong to that Merchant business and the Customer must have an **existing account with verified email**; the target address comes only from account records, never from Merchant input.
-- Before sending, create/reuse a snapshot for actual Order balances, then create one audit entry per explicit request.
-- Replayed `client_request_key` is idempotent. A new send within five minutes is throttled; the send returns **queued**, not **delivered**, until Resend provides delivery evidence.
+- Before a new send, create/reuse a snapshot for actual Order balances, then create one audit entry per explicit request. A per-order PostgreSQL advisory lock serializes issuance and request lookup on one physical connection.
+- Replayed `client_request_key` recovers the original request's immutable document, including after payment changes or cancellation. Only a new explicit request can issue a new eligible snapshot. Current Merchant, selected business and verified Customer authority are still required for a replay.
+- An uncertain notification commit retains the durable event key for retry. The UI retains its request key until a matching order/business acknowledgement explicitly confirms `queued`. A new send within five minutes is throttled; the send returns **queued**, not **delivered**, until Resend provides delivery evidence.
 - Reuses the canonical Communications V2 notification queue with English/Filipino templates, Merchant billing sender route and no extra standalone mail provider. The worker verifies email remains verified before final send.
 - Email includes Merchant, Order number, item summary, total, Merchant-recorded payment, amount due and fiscal disclaimer, with a secure in-app action. Complete line items remain in the private account record.
 - Notification delivery worker status and provider webhook evidence remain the authority for actual send/delivery results.
@@ -38,8 +39,11 @@ A Merchant may send the registered Customer a private order/payment record by em
 - `GET /api/notifications/order-sales-documents/:id/print`
 
 ## Release gates and remaining work
-- Node syntax + tests `node --test tests/customer-sales-documents-v1.test.js` and repository CI.
+- Node syntax, repository CI and the dedicated sales-document, idempotency, QA safety and credential-restoration suites.
+- Real isolated PostgreSQL snapshot and request-retry scripts, including concurrent first sends, changed-payment retries, uncertain queue commits and a one-connection pool.
+- Full-gateway PostgreSQL browser acceptance of the shipped Merchant/Customer UI with a mobile touch viewport, private print views, malformed acknowledgements and account/workspace changes. This is browser emulation, not physical Android evidence.
 - Isolated Preview with verified test Merchant and Customer: fully completed paid order, completed order with credit, duplicate sends, expired email verification, wrong business, wrong customer, XSS and email queue/provider unavailable.
+- The `customer_sales_documents_857` Preview acceptance wave requires external email disabled, scoped synthetic fixtures, successful fixture cleanup and restored test-account credentials before its terminal PASS. It proves queueing and disabled-provider behavior, not external email delivery.
 - **Manual Android Customer and Merchant login** with print/download and live email delivery status; no customer mail to real people during QA.
 - Exact-head Preview QA PASS, merge reviewed SHA, exact production deploy, automated production smoke at `https://caliof.com`.
 - Remaining issue #857: automatic issuance for all payment methods, receipt email delivery status prominently in UI, legally compliant Merchant tax Invoice when authorized, split/partial payments/refunds/credit records, downloadable PDF generation beyond browser Print-to-PDF, email receipt contents/branding audit.

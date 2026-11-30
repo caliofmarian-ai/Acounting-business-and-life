@@ -167,6 +167,14 @@
         method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({business_id:biz,client_request_key:requestKey})
       });
+      // A successful HTTP status alone does not prove that this order's email
+      // was queued. Keep the original retry key on empty/malformed responses,
+      // an unfinished queue attempt, or an acknowledgement for another record.
+      const document=result?.document;
+      if(result?.delivery_status!=='queued'||typeof result.already_queued!=='boolean'||
+         !Number.isSafeInteger(document?.id)||document.id<1||
+         document.order_id!==orderId||document.business_id!==biz)
+        throw new Error('Email queue result is uncertain. Try again to check the same request.');
       // Only confirmed server acceptance allows a later deliberate resend key.
       confirmEmailRequest(actor,biz,orderId);
       if(modal!==panel||activeBusiness!==biz)return;

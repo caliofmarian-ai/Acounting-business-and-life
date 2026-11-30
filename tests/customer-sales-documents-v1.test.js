@@ -675,6 +675,11 @@ function sendRevocationHarness({holdEmail=null,holdInsert=null,holdQueue=null,au
   const order=makeOrder(),snapshot=commercialOrderDocument(order);
   const pool={
     query:async sql=>{
+      if(sql.startsWith('BEGIN TRANSACTION')){state.snapshotReads++;return{rowCount:0,rows:[]};}
+      if(['BEGIN','COMMIT','ROLLBACK'].includes(sql)||sql.startsWith('SET LOCAL'))return{rowCount:0,rows:[]};
+      if(sql.includes('pg_advisory_lock('))return{rowCount:1,rows:[{}]};
+      if(sql.includes('pg_advisory_unlock('))return{rowCount:1,rows:[{unlocked:true}]};
+      if(sql.includes('FROM customer_sales_document_sends s'))return{rowCount:0,rows:[]};
       if(sql.includes('FROM accounts a'))
         return{rowCount:authorized(++state.permissions)?1:0};
       if(sql.includes('FROM account_business_preferences'))
@@ -701,41 +706,23 @@ function sendRevocationHarness({holdEmail=null,holdInsert=null,holdQueue=null,au
         state.queuePendingMarks++;
         return{rowCount:1};
       }
+      if(sql.includes('FOR UPDATE')){
+        state.queueStarts++;
+        if(!holdQueue)throw Error('Unauthorized email queue was reached');
+        holdQueue.onRead();await holdQueue.wait;
+        return{rowCount:1,rows:[{id:72}]};
+      }
+      if(sql.includes('SELECT * FROM customer_sales_document_sends')||
+         sql.includes('SELECT id FROM customer_sales_document_sends'))return{rowCount:0,rows:[]};
+      if(sql.includes('INSERT INTO customer_sales_document_sends'))return{
+        rowCount:1,rows:[{id:501,sent_by_account_id:81,customer_account_id:81,
+          queue_status:'pending',event_key:'test_event_501'}]
+      };
       throw Error('Unexpected SQL in send authorization test: '+sql.slice(0,100));
     },
-    connect:async()=>{
-      // The order detail now uses a dedicated PostgreSQL repeatable-read
-      // transaction before the separate email queue transaction. Keep the
-      // fixture's existing deferred authorization hooks on its SELECTs.
-      if(!state.snapshotReads++){
-        return {
-          async query(sql){
-            if(sql.startsWith('BEGIN TRANSACTION')||sql==='COMMIT'||sql==='ROLLBACK')
-              return{rowCount:0,rows:[]};
-            return pool.query(sql);
-          },
-          release(){}
-        };
-      }
-      state.queueStarts++;
-      if(!holdQueue)throw Error('Unauthorized email queue was reached');
-      return{
-        query:async sql=>{
-          if(['BEGIN','COMMIT','ROLLBACK'].includes(sql))return{rowCount:0};
-          if(sql.includes('FOR UPDATE')){
-            holdQueue.onRead();await holdQueue.wait;
-            return{rowCount:1,rows:[{id:72}]};
-          }
-          if(sql.includes('SELECT * FROM customer_sales_document_sends'))return{rowCount:0,rows:[]};
-          if(sql.includes('SELECT id FROM customer_sales_document_sends'))return{rowCount:0,rows:[]};
-          if(sql.includes('INSERT INTO customer_sales_document_sends'))return{
-            rowCount:1,rows:[{id:501,sent_by_account_id:81,customer_account_id:81,
-              queue_status:'pending',event_key:'test_event_501'}]
-          };
-          throw Error('Unexpected transactional SQL: '+sql.slice(0,100));
-        },release(){}
-      };
-    }
+    // The order lock, stable snapshot and queue transactions now share one
+    // leased connection; the same deferred hooks still target their SQL reads.
+    connect:async()=>({query:(...args)=>pool.query(...args),release(){}})
   };
   const run=documentRouteHarness({pool,identity:async()=>({account:{id:account(++state.identities)}})});
   const send=()=>run('/orders/123/send',{params:{id:'123'},
@@ -745,42 +732,48 @@ function sendRevocationHarness({holdEmail=null,holdInsert=null,holdQueue=null,au
 
 test('Merchant receipt email revocation during verified-recipient read does not create or queue anything',async()=>{
   const hold=heldQuery();
-  const {state,send}=sendRevocationHarness({holdEmail:hold,authorized:n=>n===1});
+  let allowed=true;
+  const {state,send}=sendRevocationHarness({holdEmail:hold,authorized:()=>allowed});
   const pending=send();
   await hold.started;
+  allowed=false;
   hold.release();
   const result=await pending;
   assert.equal(result.error?.status,403);
   assert.equal(result.response,null);
-  assert.equal(state.permissions,2);
+  assert.equal(state.permissions,3);
   assert.equal(state.documentWrites,0);
   assert.equal(state.queueStarts,0);
 });
 
 test('Merchant receipt email account switch during recipient lookup refuses side effects',async()=>{
   const hold=heldQuery();
-  const {state,send}=sendRevocationHarness({holdEmail:hold,account:n=>n===1?81:82});
+  let actor=81;
+  const {state,send}=sendRevocationHarness({holdEmail:hold,account:()=>actor});
   const pending=send();
   await hold.started;
+  actor=82;
   hold.release();
   const result=await pending;
   assert.equal(result.error?.status,401);
   assert.equal(result.response,null);
-  assert.equal(state.identities,2);
+  assert.equal(state.identities,3);
   assert.equal(state.documentWrites,0);
   assert.equal(state.queueStarts,0);
 });
 
 test('Merchant receipt email revocation during document creation cannot enqueue mail',async()=>{
   const hold=heldQuery();
-  const {state,send}=sendRevocationHarness({holdInsert:hold,authorized:n=>n<=2});
+  let allowed=true;
+  const {state,send}=sendRevocationHarness({holdInsert:hold,authorized:()=>allowed});
   const pending=send();
   await hold.started;
+  allowed=false;
   hold.release();
   const result=await pending;
   assert.equal(result.error?.status,403);
   assert.equal(result.response,null);
-  assert.equal(state.permissions,3);
+  assert.equal(state.permissions,4);
   assert.equal(state.documentWrites,1);
   assert.equal(state.queueStarts,0);
 });
@@ -797,21 +790,23 @@ test('Merchant revocation during locked email queue wait rejects dispatch and cl
   const result=await pending;
   assert.equal(result.error?.status,403);
   assert.equal(result.response,null);
-  assert.equal(state.permissions,4);
+  assert.equal(state.permissions,5);
   assert.equal(state.queueStarts,1);
   assert.equal(state.queuePendingMarks,1);
 });
 
 test('Account switch during locked send queue wait fails before emitting Customer email',async()=>{
   const hold=heldQuery();
-  const {state,send}=sendRevocationHarness({holdQueue:hold,account:n=>n<=3?81:82});
+  let actor=81;
+  const {state,send}=sendRevocationHarness({holdQueue:hold,account:()=>actor});
   const pending=send();
   await hold.started;
+  actor=82;
   hold.release();
   const result=await pending;
   assert.equal(result.error?.status,401);
   assert.equal(result.response,null);
-  assert.equal(state.identities,4);
+  assert.equal(state.identities,5);
   assert.equal(state.queueStarts,1);
   assert.equal(state.queuePendingMarks,1);
 });
@@ -1021,8 +1016,11 @@ test('Unknown emitter COMMIT result retains pending status for idempotent retry'
 
 
 let emailRetryFixtureCounter=0;
-function emailRetryUiHarness(storage,{account=81,business=44,failOnce=false,role='merchant'}={}){
+function emailRetryUiHarness(storage,{account=81,business=44,failOnce=false,role='merchant',replies=[]}={}){
   const src=read('public/order-sales-documents-ui.js');
+  const apiFirst=src.indexOf('  async function api(path,init={}){');
+  const apiLast=src.indexOf('  function setMessage(',apiFirst);
+  assert.ok(apiFirst>=0&&apiLast>apiFirst,'execute actual HTTP/JSON response handling');
   const first=src.indexOf('  const pendingEmailKeys=new Map();');
   const last=src.indexOf('  async function open(view){',first);
   assert.ok(first>=0&&last>first,'execute real document-email client retry/send functions');
@@ -1038,18 +1036,25 @@ function emailRetryUiHarness(storage,{account=81,business=44,failOnce=false,role
     bytes[14]=(seq>>>8)&255;bytes[15]=seq&255;
     return bytes;
   }};
-  const api=async(path,init={})=>{
-    if(path==='/api/accounting/workspaces')return{role,active_business_id:business};
-    if(path==='/api/me')return{account:{id:account}};
+  const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const fetch=async(path,init={})=>{
+    assert.equal(init.credentials,'same-origin');
+    assert.equal(init.cache,'no-store');
+    if(path==='/api/accounting/workspaces')return json({role,active_business_id:business});
+    if(path==='/api/me')return json({account:{id:account}});
     assert.ok(path.endsWith('/orders/123/send'),'unexpected email endpoint');
     assert.equal(init.method,'POST');
     posts.push(JSON.parse(init.body));
-    if(failOnce){failOnce=false;throw new Error('Email queue result uncertain; retry the same request key')}
-    return{already_queued:false,delivery_status:'queued'};
+    if(failOnce){failOnce=false;return json({error:'Email queue result uncertain; retry the same request key'},503)}
+    if(replies.length){
+      const {body,status=202}=replies.shift();
+      return new Response(status===204?null:body,{status,headers:{'Content-Type':'application/json'}});
+    }
+    return json({already_queued:false,delivery_status:'queued',document:{id:72,order_id:123,business_id:business}},202);
   };
-  const make=new Function('api','modal','activeBusiness','sessionStorage','crypto','setMessage','merchant',
-    "const globalThis={crypto};const API='/api/notifications/order-sales-documents';"+chunk+';return send;');
-  const send=make(api,panel,business,sessionStorage,crypto,(v,bad)=>messages.push({v,bad}),async()=>{});
+  const make=new Function('fetch','modal','activeBusiness','sessionStorage','crypto','setMessage','merchant',
+    "const globalThis={crypto};const API='/api/notifications/order-sales-documents';"+src.slice(apiFirst,apiLast)+chunk+';return send;');
+  const send=make(fetch,panel,business,sessionStorage,crypto,(v,bad)=>messages.push({v,bad}),async()=>{});
   return{send:()=>send(123,{disabled:false}),posts,messages};
 }
 test('ambiguous email send reuses same key after UI reload, then clears only on acknowledged result',async()=>{
@@ -1091,6 +1096,51 @@ test('non-Merchant workspace cannot queue a document or create a retry key',asyn
   assert.equal(storage.size,0);
   assert.match(h.messages.at(-1).v,/Merchant business changed/);
 });
+
+const validQueueAcknowledgement={
+  already_queued:false,delivery_status:'queued',document:{id:72,order_id:123,business_id:44}
+};
+for(const [label,response] of [
+  ['truncated JSON',{body:'{"delivery_status":"queued"'}],
+  ['empty success',{status:204}],
+  ['empty object',{body:'{}'}],
+  ['null body',{body:'null'}],
+  ['unconfirmed queue',{body:JSON.stringify({...validQueueAcknowledgement,delivery_status:'pending'})}],
+  ['missing queue status',{body:JSON.stringify({...validQueueAcknowledgement,delivery_status:undefined})}],
+  ['missing retry acknowledgement',{body:JSON.stringify({...validQueueAcknowledgement,already_queued:undefined})}],
+  ['string retry acknowledgement',{body:JSON.stringify({...validQueueAcknowledgement,already_queued:'false'})}],
+  ['missing document',{body:JSON.stringify({...validQueueAcknowledgement,document:undefined})}],
+  ['invalid document id',{body:JSON.stringify({...validQueueAcknowledgement,document:{id:0,order_id:123,business_id:44}})}],
+  ['coerced document id',{body:JSON.stringify({...validQueueAcknowledgement,document:{id:'72',order_id:123,business_id:44}})}],
+  ['different order',{body:JSON.stringify({...validQueueAcknowledgement,document:{id:72,order_id:124,business_id:44}})}],
+  ['different business',{body:JSON.stringify({...validQueueAcknowledgement,document:{id:72,order_id:123,business_id:45}})}]
+]){
+  test('email '+label+' preserves the original retry key and never reports queued',async()=>{
+    const storage=new Map(),h=emailRetryUiHarness(storage,{replies:[response]});
+    await h.send();
+    assert.equal(storage.size,1,'uncertain acceptance must preserve the original idempotency key');
+    assert.equal(h.messages.at(-1).bad,true);
+    assert.match(h.messages.at(-1).v,/uncertain/i);
+    assert.ok(!h.messages.some(m=>m.v.startsWith('Email queued')||m.v==='Already queued.'));
+    const recovered=emailRetryUiHarness(storage);
+    await recovered.send();
+    assert.equal(recovered.posts[0].client_request_key,h.posts[0].client_request_key);
+    assert.equal(storage.size,0,'only the matching queued acknowledgement resolves the retry');
+  });
+}
+for(const alreadyQueued of [false,true]){
+  test('matching '+(alreadyQueued?'200 replay':'202 new queue')+' acknowledgement clears the retry key',async()=>{
+    const storage=new Map(),h=emailRetryUiHarness(storage,{replies:[{
+      status:alreadyQueued?200:202,
+      body:JSON.stringify({...validQueueAcknowledgement,already_queued:alreadyQueued})
+    }]});
+    await h.send();
+    assert.equal(h.posts.length,1);
+    assert.equal(storage.size,0);
+    assert.equal(h.messages.at(-1).bad,undefined);
+    assert.equal(h.messages.at(-1).v,alreadyQueued?'Already queued.':'Email queued for the verified Customer. Delivery will be tracked.');
+  });
+}
 
 
 function merchantDocumentEpochHarness(api){
