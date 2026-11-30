@@ -102,6 +102,7 @@ ACCEPTANCE_WAVES.add(MERCHANT_TEAM_TERMINAL_863_WAVE);
 ACCEPTANCE_WAVES.add(ACCOUNT_ACCESS_TRIAGE_905_WAVE);
 ACCEPTANCE_WAVES.add(PRICE_COMPARISON_16_WAVE);
 ACCEPTANCE_WAVES.add(PURCHASE_INTENT_881_WAVE);
+ACCEPTANCE_WAVES.add('merchant_live_call_943');
 ACCEPTANCE_WAVES.add(RECEIPT_VARIANCE_860_WAVE);
 ACCEPTANCE_WAVES.add(RECEIPT_INTELLIGENCE_860_WAVE);
 ACCEPTANCE_WAVES.add(CUSTOMER_MONEY_GROSS_REFUND_900_WAVE);
@@ -6445,7 +6446,9 @@ export async function runQaAcceptanceIfRequested({pool,port,env=process.env}){
   const base='http://127.0.0.1:'+Number(port);
   let finalResult;
   try{
-    const result=config.wave===MERCHANT_TEAM_TERMINAL_863_WAVE
+    const result=config.wave==='merchant_live_call_943'
+       ?await (await import('./qa-merchant-live-call.js')).runLiveCallQa({pool,base,secret:config.secret,env,email:MERCHANT_ALIAS,qaAccountSession,requestJson})
+       :config.wave===MERCHANT_TEAM_TERMINAL_863_WAVE
        ?await runMerchantTeamTerminal863Acceptance({pool,base,env,aliases:{merchant:MERCHANT_ALIAS}})
        :config.wave===CUSTOMER_SALES_DOCUMENTS_857_WAVE
        ?await runCustomerSalesDocuments857Acceptance({pool,base,secret:config.secret,env,
