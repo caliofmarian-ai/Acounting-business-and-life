@@ -65,6 +65,7 @@ function harness({businessId=1,legacy={}}={}){
     fetch:(path,options)=>new Promise((resolve,reject)=>requests.push({path,options,resolve,reject})),
     logout(){logoutCalls+=1;authenticated=false;if(context.readApi?.invalidate)context.readApi.invalidate()},
     renderInventoryList(){renders.push(plain(context.readApi.inventory()))},
+    setQuickSaleProductState:nestedCall('quickSaleProductState'),
     fillIngredientSelect:nestedCall('ingredients'),fillIngredientAllergenEditor:async guard=>{nested.push({name:'allergens',args:[guard]});if(allergenWait)await allergenWait.promise},
     fillConsumableRuleInventory:nestedCall('consumables'),fillStockAdjustmentInventory:nestedCall('adjustments'),fillStorageEditor:nestedCall('storage'),fillRestockSettingsEditor:nestedCall('settings'),fillInventoryUnavailableEditor:nestedCall('unavailable'),
     inventoryScanUi:{syncInventory:nestedCall('scan'),reset:nestedCall('scanReset')},

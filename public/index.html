@@ -127,11 +127,13 @@
       <section id="viewSell" class="view hidden">
         <div class="sectionHead"><div><h1>Quick sale</h1><p class="muted">One sale records revenue and consumes its recipe stock together.</p></div></div>
         <form id="sellForm" class="card stack sellCard">
-          <label>Menu product<select id="sellProduct" required></select></label>
+          <label>Menu product<select id="sellProduct" required disabled><option value="">Loading prepared products…</option></select></label>
           <div class="grid2"><label>Quantity<input id="sellQty" type="number" min="0.001" step="0.001" value="1" required /></label><label>Paid into<select id="sellAccount"><option value="cash">Cash</option><option value="gcash">GCash</option><option value="bank">Bank</option><option value="other">Other</option></select></label></div>
           <label>Note<input id="sellNote" placeholder="optional" /></label>
-          <div id="sellPreview" class="salePreview"></div>
-          <button class="primary bigAction">Record product sale</button>
+          <div id="sellPreview" class="salePreview" role="status">Loading prepared products…</div>
+          <button id="sellManageProducts" type="button" class="secondary hidden" data-view-link="Menu">Open Products &amp; recipes</button>
+          <button id="sellRetryProducts" type="button" class="secondary hidden">Retry products</button>
+          <button id="sellSubmit" type="submit" class="primary bigAction" disabled>Record product sale</button>
           <div id="sellMessage" role="status"></div>
         </form>
         <div class="card stack"><div class="sectionHead"><h2>Recent menu sales</h2><button data-view-link="Menu" class="linkBtn">Menu & margins</button></div><div id="productSaleList" class="list" role="status" aria-live="polite"></div></div>
