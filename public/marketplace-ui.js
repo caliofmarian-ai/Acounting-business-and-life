@@ -1667,6 +1667,7 @@ function observeMarket(){
   document.addEventListener('abl:feature-workspace',e=>{
     if(merchantMarketSurface)invalidateMerchantMarket({hide:e.detail?.workspaceId!=='marketWorkspace'});
   },{passive:true});
+  document.addEventListener('abl:merchant-local-view',()=>{if(merchantMarketSurface)invalidateMerchantMarket({hide:true})},{passive:true});
   document.addEventListener('abl:business-workspace-changed',reconcileMerchantMarketBusiness,{passive:true});
   document.addEventListener('abl:merchant-today-data',reconcileMerchantMarketBusiness,{passive:true});
   document.addEventListener('abl:auth-expired',()=>{invalidateMerchantMarket({hide:true,resetFilters:true});marketMe=null},{passive:true});
