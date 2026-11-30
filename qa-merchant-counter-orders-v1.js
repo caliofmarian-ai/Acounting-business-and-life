@@ -85,7 +85,7 @@ export async function runMerchantCounterOrdersV1Acceptance({pool,base,secret,ali
     requireEvidence(Number(initialLedger.rows[0]?.count)===0,'fresh Merchant workspace already has money ledger records.');
 
     const stock=async(label,domain,role,cost)=>{
-      const row=await call('/api/inventory',{method:'POST',body:{item:`QA COUNTER ${marker} ${label}`,unit:'unit',quantity:10,
+      const row=await call('/api/inventory',{method:'POST',headers:{'x-abl-inventory-origin-business':String(businessId)},body:{item:`QA COUNTER ${marker} ${label}`,unit:'unit',quantity:10,
         reorder_level:0,unit_cost:cost,inventory_domain:domain,stock_role:role}},201,'stock fixture');
       requireEvidence(Number(row.business_id)===businessId,'stock fixture crossed business scope.');
       return row;
