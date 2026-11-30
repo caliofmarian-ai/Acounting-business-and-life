@@ -2,11 +2,11 @@
   "targets": [
     {
       "target": "production",
-      "revision": "6ebe5fb460c08541f3571fbe7661bf2701b6bf6d"
+      "revision": "96b3d0a445376553d09a30e6354c31758089de65"
     },
     {
       "target": "preview",
-      "revision": "4f7fd54274a8de302cbf6e451036d5cf7ff70ac7"
+      "revision": "96b3d0a445376553d09a30e6354c31758089de65"
     }
   ]
 }
