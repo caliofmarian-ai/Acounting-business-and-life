@@ -1,0 +1,41 @@
+name: Settings money intent exact-head 904
+
+on:
+  pull_request:
+    paths:
+      - public/profile-settings-ui.js
+      - public/profile-settings.css
+      - tests/profile-settings-money-intents-904.test.js
+      - tests/profile-settings-amount-fidelity-812.test.js
+      - tests/profile-settings-request-context.test.js
+      - tests/helpers/profile-settings-money-harness.js
+      - .github/workflows/settings-money-intents-904.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-and-browser:
+    runs-on: ubuntu-latest
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Prove the literal source and native browser
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          sha256sum public/profile-settings-ui.js tests/helpers/profile-settings-money-harness.js
+          node --version
+          google-chrome --version
+      - name: Complete source intent, amount and real browser regressions
+        run: >-
+          node --test
+          tests/profile-settings-money-intents-904.test.js
+          tests/profile-settings-amount-fidelity-812.test.js
+          tests/profile-settings-request-context.test.js

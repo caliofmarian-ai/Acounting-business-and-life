@@ -1,5 +1,8 @@
 let settingsData=null,settingsWorkspace=null,settingsMode='profile',profileSettingsView='home',accountMoneyReturn='account',selectedSettingsRole='',selectedSettingsBusinessId=null,editingFinancialAccountId=null;
 let settingsOpenContext=null,settingsViewRevision=0,settingsReadGeneration=0,settingsSearchGeneration=0;
+let settingsMoneyActor=null,settingsMoneySequence=0;
+const settingsMoneyIntents=new Map();
+const settingsMoneyReviews=new Set();
 const stoken=()=>window.ABLSession?.authenticated()?'cookie-session':'';
 const sh=v=>String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
 const snice=v=>String(v||'').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());
@@ -58,6 +61,7 @@ function settingsBound(action){
   return function(...args){if(!settingsRequestIsCurrent(context)){args[0]?.preventDefault?.();return}return action.apply(this,args)};
 }
 function invalidateSettings(){
+  reconcileSettingsMoneyActor();
   settingsOpenContext=null;settingsViewRevision+=1;settingsReadGeneration+=1;settingsSearchGeneration+=1;
   settingsData=null;editingFinancialAccountId=null;
 }
@@ -75,7 +79,9 @@ async function sapi(path,options={}){
     const response=await fetch(path,{cache:'no-store',...options,headers});
     const body=await response.json().catch(()=>({}));
     if(!settingsRequestIsCurrent(context))throw staleSettingsResponse();
-    if(!response.ok)throw new Error(body.error||'Request failed ('+response.status+')');
+    if(!response.ok)throw Object.assign(new Error(body.error||'Request failed ('+response.status+')'),{
+      status:response.status,explicitError:typeof body.error==='string'&&Boolean(body.error)
+    });
     return body;
   }catch(error){if(!settingsRequestIsCurrent(context))throw staleSettingsResponse();throw error}
 }
@@ -199,7 +205,7 @@ function businessSelector(){if(!BUSINESS_ROLES.has(selectedSettingsRole))return'
 function accountCard(a){const verifyClass=a.verification_status==='verified'?'verified':a.verification_status==='pending'?'pending':'';return '<article class="financialAccountCard"><div class="financialAccountTop"><div><strong>'+sh(a.display_name||snice(a.account_kind))+'</strong><div>'+sh(a.institution_name||a.provider_code||snice(a.account_kind))+(a.reference_last4?' •••• '+sh(a.reference_last4):'')+'</div></div><span>'+sh(a.currency_code)+'</span></div><div class="financialAccountMeta"><span>'+sh(snice(a.account_kind))+'</span><span class="'+verifyClass+'">'+sh(snice(a.verification_status))+'</span>'+(a.can_pay?'<span>Pay</span>':'')+(a.can_receive?'<span>Receive</span>':'')+(a.can_payout?'<span>Payout</span>':'')+(a.provider_destination_configured?'<span>Provider ref linked</span>':'')+'</div><div class="financialAccountActions"><button class="settingsSecondary" type="button" data-fin-edit="'+a.id+'">Edit</button>'+(a.status==='active'?'<button class="settingsDanger" type="button" data-fin-disable="'+a.id+'">Deactivate</button>':'<button class="settingsSecondary" type="button" data-fin-enable="'+a.id+'">Reactivate</button>')+'</div></article>'}
 function accountForm(existing=null){const a=existing||{};return '<form id="financialAccountForm" class="settingsForm"><h3>'+(existing?'Edit financial destination':'Add financial destination')+'</h3><p>This stores a safe reference used by your profile. Never paste a full bank/card number, PIN, password or CVV here.</p><div class="settingsGrid2"><label>Type<select id="finKind">'+(settingsData.catalog?.account_kinds||[]).map(k=>'<option value="'+k+'" '+(a.account_kind===k?'selected':'')+'>'+sh(snice(k))+'</option>').join('')+'</select></label><label>Display name<input id="finDisplay" maxlength="120" value="'+sh(a.display_name||'')+'" placeholder="Business bank / Personal e-wallet"></label></div><div class="settingsGrid2"><label>Institution / provider<input id="finInstitution" maxlength="120" value="'+sh(a.institution_name||'')+'" placeholder="Bank, PayMongo, GCash…"></label><label>Account holder name<input id="finAccountName" maxlength="160" value="'+sh(a.account_name||'')+'"></label></div><div class="settingsGrid2"><label>Last 4 only<input id="finLast4" maxlength="4" value="'+sh(a.reference_last4||'')+'" placeholder="1234"></label><label>Provider code<input id="finProvider" maxlength="80" value="'+sh(a.provider_code||'')+'" placeholder="paymongo"></label></div><label>Provider destination reference<input id="finProviderRef" maxlength="220" placeholder="'+(a.provider_destination_configured?'Leave blank to keep current provider reference':'Opaque provider destination ID — never account number')+'"></label><div class="settingsChecks"><label><input id="finPay" type="checkbox" '+(a.can_pay?'checked':'')+'> Pay from</label><label><input id="finReceive" type="checkbox" '+(a.can_receive?'checked':'')+'> Receive into</label><label><input id="finPayout" type="checkbox" '+(a.can_payout?'checked':'')+'> Payout to</label></div><div class="settingsGrid2"><button class="settingsPrimary" type="submit">'+(existing?'Save changes':'Add destination')+'</button>'+(existing?'<button id="cancelFinEdit" class="settingsSecondary" type="button">Cancel edit</button>':'')+'</div><div id="financialAccountStatus" class="settingsStatus"></div></form>'}
 function budgetCard(b){return '<article class="budgetCard"><div class="financialAccountTop"><div><strong>'+sh(b.label)+'</strong><div>'+sh(snice(b.purpose))+' · '+sh(ROLE_LABELS[b.profile_role]||b.profile_role)+'</div></div><span>'+smoney(b.allocated_budget)+'</span></div><div class="budgetTruth"><strong>Allocated budget</strong><small>This is a planning allocation, not a provider-confirmed cash balance.</small></div>'+(b.linked_financial_account_id?'<div class="financialAccountMeta"><span>Linked: '+sh(b.linked_account_display_name||snice(b.linked_account_kind))+'</span><span>'+sh(snice(b.linked_account_verification_status||'unknown'))+'</span></div>':'<div class="financialAccountMeta"><span>No financial account linked</span></div>')+'<div class="financialAccountMeta"><span>Provider cash balance: unavailable without provider evidence</span></div></article>'}
-function budgetForms(accounts,budgets){const purposes=settingsData.catalog?.budget_purposes||[],currentAccounts=accounts.filter(a=>a.status==='active');return '<div class="settingsSplit"><form id="budgetCreateForm" class="settingsForm"><h3>Create budget envelope</h3><p>Use separate envelopes for money planned for this activity. This does not create real money.</p><div class="settingsGrid2"><label>Budget label<input id="budgetLabel" maxlength="120" required placeholder="Supplier operating budget"></label><label>Purpose<select id="budgetPurpose">'+purposes.map(p=>'<option value="'+p+'">'+sh(snice(p))+'</option>').join('')+'</select></label></div><label>Optional linked financial account<select id="budgetLinkedAccount"><option value="">No linked account</option>'+currentAccounts.map(a=>'<option value="'+a.id+'">'+sh(a.display_name||snice(a.account_kind))+(a.reference_last4?' •••• '+sh(a.reference_last4):'')+'</option>').join('')+'</select></label><button class="settingsPrimary">Create budget</button><div id="budgetCreateStatus" class="settingsStatus"></div></form><form id="budgetAdjustForm" class="settingsForm"><h3>Allocate / reduce planned budget</h3><p>Changes the planning allocation only. It does not debit a bank or wallet.</p><label>Budget<select id="budgetAdjustEnvelope">'+(budgets.length?budgets.map(b=>'<option value="'+b.id+'">'+sh(b.label)+' · '+smoney(b.allocated_budget)+'</option>').join(''):'<option value="">No budget yet</option>')+'</select></label><div class="settingsGrid2"><label>Action<select id="budgetAdjustDirection"><option value="credit">Allocate more</option><option value="debit">Reduce allocation</option></select></label><label>Amount<input id="budgetAdjustAmount" type="number" min="0.01" step="0.01" required></label></div><label>Note<input id="budgetAdjustNote" maxlength="500" placeholder="Monthly allocation / reduce reserve…"></label><button class="settingsPrimary" '+(budgets.length?'':'disabled')+'>Save budget allocation</button><div id="budgetAdjustStatus" class="settingsStatus"></div></form></div>'}
+function budgetForms(accounts,budgets){const purposes=settingsData.catalog?.budget_purposes||[],currentAccounts=accounts.filter(a=>a.status==='active');return '<div class="settingsSplit"><form id="budgetCreateForm" class="settingsForm"><h3>Create budget envelope</h3><p>Use separate envelopes for money planned for this activity. This does not create real money.</p><div class="settingsGrid2"><label>Budget label<input id="budgetLabel" maxlength="120" required placeholder="Supplier operating budget"></label><label>Purpose<select id="budgetPurpose">'+purposes.map(p=>'<option value="'+p+'">'+sh(snice(p))+'</option>').join('')+'</select></label></div><label>Optional linked financial account<select id="budgetLinkedAccount"><option value="">No linked account</option>'+currentAccounts.map(a=>'<option value="'+a.id+'">'+sh(a.display_name||snice(a.account_kind))+(a.reference_last4?' •••• '+sh(a.reference_last4):'')+'</option>').join('')+'</select></label><button class="settingsPrimary">Create budget</button><div id="budgetCreateStatus" class="settingsStatus"></div></form><form id="budgetAdjustForm" class="settingsForm"><h3>Allocate / reduce planned budget</h3><p>Changes the planning allocation only. It does not debit a bank or wallet.</p><label>Budget<select id="budgetAdjustEnvelope">'+(budgets.length?budgets.map(b=>'<option value="'+b.id+'">'+sh(b.label)+' · '+smoney(b.allocated_budget)+'</option>').join(''):'<option value="">No budget yet</option>')+'</select></label><div class="settingsGrid2"><label>Action<select id="budgetAdjustDirection"><option value="credit">Allocate more</option><option value="debit">Reduce allocation</option></select></label><label>Amount<input id="budgetAdjustAmount" type="number" min="0.01" step="0.01" required></label></div><label>Note<input id="budgetAdjustNote" maxlength="500" placeholder="Monthly allocation / reduce reserve…"></label><button id="budgetAdjustSubmit" class="settingsPrimary" '+(budgets.length?'':'disabled')+'>Save budget allocation</button><div id="budgetAdjustStatus" class="settingsStatus" role="status"></div><button id="budgetAdjustReviewed" class="settingsSecondary" type="button" hidden>I checked the budget records</button></form></div>'}
 function budgetTransferForm(){const active=(settingsData?.budgets||[]).filter(b=>b.status==='active');return '<form id="budgetTransferForm" class="settingsForm"><h3>Move allocated budget between profiles</h3><p>This is an internal budget reallocation. No bank/e-wallet/provider transfer occurs.</p><div class="settingsGrid2"><label>From<select id="budgetTransferFrom">'+activeBudgetOptions()+'</select></label><label>To<select id="budgetTransferTo">'+activeBudgetOptions()+'</select></label></div><div class="settingsGrid2"><label>Amount<input id="budgetTransferAmount" type="number" min="0.01" step="0.01" required></label><label>Note<input id="budgetTransferNote" maxlength="500" placeholder="Move reserve from Customer to Supplier…"></label></div><button class="settingsPrimary" '+(active.length>1?'':'disabled')+'>Reallocate budget</button><div id="budgetTransferStatus" class="settingsStatus"></div></form>'}
 function fundScopeKey(s){return s.profile_role+'|'+String(s.business_id||0)}
 function fundScopeLabel(s){return (ROLE_LABELS[s.profile_role]||snice(s.profile_role))+(s.business_id?' · '+(s.label||('Business #'+s.business_id)).replace(/ · (merchant|supplier)$/,''):'')+' · '+smoney(s.transferable_balance)}
@@ -208,7 +214,7 @@ function fundScopeFromKey(key){return (settingsData?.profile_fund_scopes||[]).fi
 function profileFundTransferForm(){
   const scopes=settingsData?.profile_fund_scopes||[],transfers=settingsData?.profile_fund_transfers||[];
   if(scopes.length<2)return '<div class="settingsNotice"><strong>Profile transfer</strong><br>Activate at least two profiles/workspaces to transfer funds between them.</div>';
-  return '<form id="profileFundTransferForm" class="settingsForm"><h3>Transfer funds between my profiles</h3><p>Moves recorded funds only between your own active Business & Life profiles. No platform fee and no external bank/e-wallet transfer.</p><div class="settingsGrid2"><label>From<select id="profileFundFrom">'+fundScopeOptions()+'</select></label><label>To<select id="profileFundTo">'+fundScopeOptions()+'</select></label></div><div class="settingsGrid2"><label>Amount<input id="profileFundAmount" type="number" min="0.01" step="0.01" required></label><label>Note<input id="profileFundNote" maxlength="700" placeholder="Optional reason"></label></div><div id="profileFundSourceBalance" class="financeScopeNote">Choose a source profile to see its recorded balance.</div><button class="settingsPrimary" type="submit">Transfer between profiles</button><div id="profileFundStatus" class="settingsStatus"></div>'
+  return '<form id="profileFundTransferForm" class="settingsForm"><h3>Transfer funds between my profiles</h3><p>Moves recorded funds only between your own active Business & Life profiles. No platform fee and no external bank/e-wallet transfer.</p><div class="settingsGrid2"><label>From<select id="profileFundFrom">'+fundScopeOptions()+'</select></label><label>To<select id="profileFundTo">'+fundScopeOptions()+'</select></label></div><div class="settingsGrid2"><label>Amount<input id="profileFundAmount" type="number" min="0.01" step="0.01" required></label><label>Note<input id="profileFundNote" maxlength="700" placeholder="Optional reason"></label></div><div id="profileFundSourceBalance" class="financeScopeNote">Choose a source profile to see its recorded balance.</div><button id="profileFundSubmit" class="settingsPrimary" type="submit">Transfer between profiles</button><div id="profileFundStatus" class="settingsStatus" role="status"></div><button id="profileFundReviewed" class="settingsSecondary" type="button" hidden>I checked Money history</button>'
     +(transfers.length?'<div class="movementHistory">'+transfers.slice(0,12).map(t=>'<div class="movementRow"><div><strong>'+sh(ROLE_LABELS[t.source_profile_role]||snice(t.source_profile_role))+' → '+sh(ROLE_LABELS[t.destination_profile_role]||snice(t.destination_profile_role))+'</strong><small>'+new Date(t.created_at).toLocaleDateString()+(t.note?' · '+sh(t.note):'')+'</small></div><span>'+smoney(t.amount)+'</span></div>').join('')+'</div>':'')
     +'</form>';
 }
@@ -232,16 +238,165 @@ function settingsExactPesoAmount(id){
   return raw; // Send the exact validated decimal string to the server, never Number(raw).
 }
 
-async function saveProfileFundTransfer(e){
-  e.preventDefault();const status=document.getElementById('profileFundStatus'),src=fundScopeFromKey(document.getElementById('profileFundFrom').value),dst=fundScopeFromKey(document.getElementById('profileFundTo').value);
-  if(!src||!dst)return status.textContent='Choose two different profiles.';
-  status.textContent='Transferring…';
-  const key='profile-fund-'+Date.now()+'-'+Math.random().toString(16).slice(2);
+const SETTINGS_MONEY_FORMS=Object.freeze({
+  fund:{form:'profileFundTransferForm',button:'profileFundSubmit',review:'profileFundReviewed',status:'profileFundStatus',prefix:'profile-fund-',
+    fields:['profileFundFrom','profileFundTo','profileFundAmount','profileFundNote'],
+    action:'Transfer between profiles',busy:'Confirming transfer…',retry:'Retry original transfer',
+    uncertain:'The transfer result is not confirmed. Retry the original transfer. If you leave or reload, check Money history before re-entering it.',
+    otherScope:'A previous transfer still needs confirmation. Return to its original profile and business to retry it.',
+    reviewMessage:'A previous transfer may have been recorded. Its details were cleared when the session changed. Check the relevant Money history before entering another transfer.'},
+  budget:{form:'budgetAdjustForm',button:'budgetAdjustSubmit',review:'budgetAdjustReviewed',status:'budgetAdjustStatus',prefix:'budget-',
+    fields:['budgetAdjustEnvelope','budgetAdjustDirection','budgetAdjustAmount','budgetAdjustNote'],
+    action:'Save budget allocation',busy:'Confirming budget change…',retry:'Retry original budget change',
+    uncertain:'The budget change is not confirmed. Retry the original change. If you leave or reload, check your budget records before re-entering it.',
+    otherScope:'A previous budget change still needs confirmation. Return to its original profile and business to retry it.',
+    reviewMessage:'A previous budget change may have been recorded. Its details were cleared when the session changed. Check the relevant budget records before entering another change.'}
+});
+// Retain at most one instruction per live form in this authenticated page.
+// A view refresh or Back must not manufacture a new key after an uncertain POST.
+// Private instructions are discarded when the account/session changes.
+function reconcileSettingsMoneyActor(){
+  const authority=settingsAuthority(),next=stoken()&&authority.accountId
+    ?{accountId:authority.accountId,session:authority.session}:null;
+  if(!next||!settingsMoneyActor||next.accountId!==settingsMoneyActor.accountId||next.session!==settingsMoneyActor.session){
+    for(const[kind,intent]of settingsMoneyIntents)if(intent.state!=='acknowledged')settingsMoneyReviews.add(kind);
+    settingsMoneyIntents.clear();
+  }
+  settingsMoneyActor=next;
+  return next;
+}
+function settingsMoneyScopeMatches(intent){
+  return intent.scope.mode===settingsMode&&intent.scope.role===selectedSettingsRole
+    &&intent.scope.businessId===selectedSettingsBusinessId
+    &&intent.scope.profileId===settingsAuthority().profileId;
+}
+function settingsMoneyControls(config,{locked,buttonDisabled,label,fields}={}){
+  for(const id of config.fields){
+    const input=document.getElementById(id);
+    if(input){if(fields&&Object.hasOwn(fields,id))input.value=fields[id];input.disabled=locked}
+  }
+  const button=document.getElementById(config.button);
+  if(button){button.disabled=buttonDisabled;button.textContent=label||config.action}
+}
+function renderSettingsMoneyIntent(kind,freshForm=false){
+  const config=SETTINGS_MONEY_FORMS[kind];
+  if(!document.getElementById(config.form)||!settingsRequestIsCurrent(captureSettingsRequest()))return;
+  reconcileSettingsMoneyActor();
+  const review=document.getElementById(config.review),status=document.getElementById(config.status);
+  if(review)review.hidden=!settingsMoneyReviews.has(kind);
+  if(settingsMoneyReviews.has(kind)){
+    settingsMoneyControls(config,{locked:true,buttonDisabled:true});
+    if(status)status.textContent=config.reviewMessage;
+    return;
+  }
+  const intent=settingsMoneyIntents.get(kind);
+  if(!intent)return;
+  // Only a freshly rendered form can begin a new operation after acknowledgement.
+  // The old submit handler remains inert while the follow-up read is pending.
+  if(freshForm&&intent.state==='acknowledged'){settingsMoneyIntents.delete(kind);return}
+  const sameScope=settingsMoneyScopeMatches(intent);
+  settingsMoneyControls(config,{locked:true,buttonDisabled:!sameScope||intent.busy||intent.state==='acknowledged',
+    label:intent.state==='uncertain'?config.retry:config.action,fields:sameScope?intent.fields:null});
+  if(status)status.textContent=sameScope?intent.message:config.otherScope;
+}
+function settingsMoneyCents(value){
+  const text=String(value??'');
+  if(!/^\d+(?:\.\d{1,2})?$/.test(text))return null;
+  const [whole,fraction='']=text.split('.');
+  return BigInt(whole)*100n+BigInt(fraction.padEnd(2,'0'));
+}
+function settingsMoneyId(value){
+  if(typeof value==='number'&&!Number.isSafeInteger(value))return null;
+  return /^[1-9]\d*$/.test(String(value??''))?String(value):null;
+}
+function settingsMoneyBusinessMatches(actual,expected){
+  if(expected===null)return actual===null;
+  const id=settingsMoneyId(expected);
+  return id!==null&&settingsMoneyId(actual)===id;
+}
+function settingsFundAcknowledged(row,intent){
+  const p=intent.payload;
+  return Boolean(row&&settingsMoneyId(row.id)&&typeof row.public_id==='string'&&row.public_id.startsWith('pft_')
+    &&['succeeded','reversed'].includes(row.status)&&row.transfer_type==='INTERNAL_PROFILE_FUNDS'
+    &&row.provider_money_moved===false&&row.platform_fee===0
+    &&row.source_profile_role===p.source_profile_role&&row.destination_profile_role===p.destination_profile_role
+    &&settingsMoneyBusinessMatches(row.source_business_id,p.source_business_id)
+    &&settingsMoneyBusinessMatches(row.destination_business_id,p.destination_business_id)
+    &&row.currency_code===p.currency_code&&settingsMoneyCents(row.amount)===settingsMoneyCents(p.amount)
+    &&String(row.note??'')===p.note.trim().slice(0,700));
+}
+function settingsBudgetAcknowledged(row,intent){
+  const p=intent.payload;
+  return Boolean(row&&settingsMoneyId(row.id)&&row.entry_key===intent.key
+    &&settingsMoneyId(row.envelope_id)===settingsMoneyId(intent.envelopeId)
+    &&row.direction===p.direction&&row.entry_type===p.entry_type
+    &&settingsMoneyCents(row.amount)===settingsMoneyCents(p.amount)
+    &&row.source_type==='manual_plan'&&String(row.source_id??'')===''
+    &&String(row.note??'')===p.note.trim().slice(0,500)
+    &&settingsMoneyId(row.actor_account_id)===settingsMoneyId(intent.accountId)
+    &&row.balance_type==='planned_allocation'&&row.provider_money_moved===false);
+}
+async function submitSettingsMoneyIntent(kind,readInstruction,acknowledged,successMessage){
+  const context=captureSettingsRequest(),config=SETTINGS_MONEY_FORMS[kind];
+  if(!settingsRequestIsCurrent(context)||!reconcileSettingsMoneyActor())return;
+  if(settingsMoneyReviews.has(kind)){renderSettingsMoneyIntent(kind);return}
+  const status=document.getElementById(config.status);
+  let intent=settingsMoneyIntents.get(kind);
+  if(intent&&(intent.busy||intent.state==='acknowledged'||!settingsMoneyScopeMatches(intent))){
+    renderSettingsMoneyIntent(kind);return;
+  }
+  if(!intent){
+    try{
+      const instruction=readInstruction(),payload=Object.freeze({...instruction.payload});
+      intent={...instruction,payload,body:JSON.stringify(payload),
+        key:config.prefix+(globalThis.crypto?.randomUUID?.()||(Date.now()+'-'+(++settingsMoneySequence)+'-'+Math.random().toString(16).slice(2))),
+        accountId:settingsMoneyActor.accountId,
+        scope:{mode:settingsMode,role:selectedSettingsRole,businessId:selectedSettingsBusinessId,profileId:settingsAuthority().profileId},
+        fields:Object.freeze(Object.fromEntries(config.fields.map(id=>[id,document.getElementById(id)?.value||'']))),
+        uncertain:false,state:'pending',busy:false,message:config.busy};
+      settingsMoneyIntents.set(kind,intent);
+    }catch(error){if(status)status.textContent=error.message;return}
+  }
+  intent.busy=true;intent.state='pending';intent.message=config.busy;
+  renderSettingsMoneyIntent(kind);
+  let result;
   try{
+    result=await sapi(intent.path,{method:'POST',headers:{'Idempotency-Key':intent.key},body:intent.body});
+    if(!acknowledged(result,intent))throw new Error('The response did not confirm the original instruction.');
+    intent.state='acknowledged';intent.message=successMessage(result);
+  }catch(error){
+    // These routes return an explicit 4xx before committing a fresh operation.
+    // Once any attempt was uncertain, a later rejection cannot disprove it.
+    const rejected=!intent.uncertain&&!settingsStaleError(error)&&error.explicitError
+      &&[400,403,404,409,422].includes(error.status);
+    if(rejected){
+      if(settingsMoneyIntents.get(kind)===intent)settingsMoneyIntents.delete(kind);
+      if(settingsRequestIsCurrent(context)){
+        settingsMoneyControls(config,{locked:false,buttonDisabled:false});
+        if(status)status.textContent=error.message;
+      }
+    }else{intent.uncertain=true;intent.state='uncertain';intent.message=config.uncertain}
+    return;
+  }finally{
+    intent.busy=false;
+    if(settingsMoneyIntents.get(kind)===intent)renderSettingsMoneyIntent(kind);
+  }
+  if(!settingsRequestIsCurrent(context))return;
+  stoast(intent.message);
+  await refreshSettings();
+}
+
+async function saveProfileFundTransfer(e){
+  e.preventDefault();
+  return submitSettingsMoneyIntent('fund',()=>{
+    const src=fundScopeFromKey(document.getElementById('profileFundFrom').value),dst=fundScopeFromKey(document.getElementById('profileFundTo').value);
+    if(!src||!dst||fundScopeKey(src)===fundScopeKey(dst))throw new Error('Choose two different profiles.');
     const amount=settingsExactPesoAmount('profileFundAmount');
-    await sapi('/api/settings/profile-fund-transfers',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify({source_profile_role:src.profile_role,source_business_id:src.business_id,destination_profile_role:dst.profile_role,destination_business_id:dst.business_id,amount,currency_code:src.currency_code||'PHP',note:document.getElementById('profileFundNote').value})});
-    stoast('Funds transferred between your profiles.');await refreshSettings();
-  }catch(err){if(settingsStaleError(err))return;status.textContent=err.message}
+    return {path:'/api/settings/profile-fund-transfers',payload:{source_profile_role:src.profile_role,source_business_id:src.business_id??null,
+      destination_profile_role:dst.profile_role,destination_business_id:dst.business_id??null,amount,currency_code:src.currency_code||'PHP',note:document.getElementById('profileFundNote').value}};
+  },settingsFundAcknowledged,row=>row.status==='reversed'
+    ?'The original profile transfer was recorded and later reversed. No new transfer was created.'
+    :'Funds transferred between your profiles.');
 }
 
 function moneyMovementForm(){const movements=settingsData?.money_movements||[];return '<form id="moneyMovementForm" class="settingsForm"><h3>Real transfer / withdrawal request</h3><p>This creates a provider-neutral request only. It stays on HOLD until a verified adapter confirms real execution.</p><div class="settingsGrid2"><label>Type<select id="movementType"><option value="transfer">Transfer</option><option value="withdrawal">Withdrawal</option><option value="payout">Payout</option></select></label><label>Amount<input id="movementAmount" type="number" min="0.01" step="0.01" required></label></div><div class="settingsGrid2"><label>Source account<select id="movementSource">'+activeFinancialOptions('source')+'</select></label><label>Destination account<select id="movementDestination">'+activeFinancialOptions('receive')+'</select></label></div><label>Note<input id="movementNote" maxlength="500" placeholder="Reason / transfer purpose"></label><button class="settingsPrimary">Create HOLD request</button><div id="movementStatus" class="settingsStatus"></div>'+(movements.length?'<div class="movementHistory">'+movements.slice(0,12).map(m=>'<div class="movementRow"><div><strong>'+sh(snice(m.movement_type))+' · '+smoney(m.amount)+'</strong><small>'+sh(m.source_account_name||'Source')+' → '+sh(m.destination_account_name||'Destination')+'</small></div><span class="'+(m.status==='succeeded'?'verified':m.status==='pending_provider'?'pending':'')+'">'+sh(snice(m.status))+'</span></div>').join('')+'</div>':'<div class="settingsEmpty">No real money-movement requests yet.</div>')+'</form>'}
@@ -347,6 +502,15 @@ function bindSettings(){
   if(transfer){transfer.onsubmit=settingsBound(saveProfileFundTransfer);document.getElementById('profileFundFrom').onchange=settingsBound(syncProfileFundTransfer);document.getElementById('profileFundTo').onchange=settingsBound(syncProfileFundTransfer);syncProfileFundTransfer()}
   const legacyMovement=document.getElementById('moneyMovementForm');
   if(legacyMovement){legacyMovement.onsubmit=settingsBound(saveMoneyMovement);document.getElementById('movementType').onchange=settingsBound(syncMovementDestinationOptions);syncMovementDestinationOptions()}
+  for(const[kind,config]of Object.entries(SETTINGS_MONEY_FORMS))on(config.review,'click',()=>{
+    reconcileSettingsMoneyActor();
+    if(!settingsMoneyReviews.has(kind))return;
+    settingsMoneyReviews.delete(kind);
+    settingsMoneyControls(config,{locked:false,buttonDisabled:false});
+    document.getElementById(config.review).hidden=true;
+    document.getElementById(config.status).textContent='Enter a new instruction only after checking the earlier result.';
+  });
+  renderSettingsMoneyIntent('fund',true);renderSettingsMoneyIntent('budget',true);
 }
 function renderAccountMoneySettings(){if(!settingsData||!ensureSettingsWorkspace())return;settingsViewRevision+=1;settingsSearchGeneration+=1;settingsWorkspace.innerHTML='<div class="settingsHeader"><button class="settingsBack" type="button" id="settingsBack">‹</button><div><h1>Money &amp; Banking</h1><p>Shared external payment identity and payout destinations for your personal account.</p></div></div>'+accountMoneySettingsCard();bindSettings()}
 function renderSettingsLoading(){
@@ -406,12 +570,27 @@ async function setFinancialAccountStatus(id,status){try{await sapi('/api/setting
 async function saveFinancialAccount(e){e.preventDefault();const status=document.getElementById('financialAccountStatus');status.textContent='Saving…';const payload={profile_role:selectedSettingsRole,business_id:BUSINESS_ROLES.has(selectedSettingsRole)?Number(selectedSettingsBusinessId):null,account_kind:document.getElementById('finKind').value,display_name:document.getElementById('finDisplay').value,institution_name:document.getElementById('finInstitution').value,account_name:document.getElementById('finAccountName').value,reference_last4:document.getElementById('finLast4').value,provider_code:document.getElementById('finProvider').value,can_pay:document.getElementById('finPay').checked,can_receive:document.getElementById('finReceive').checked,can_payout:document.getElementById('finPayout').checked};const providerRef=document.getElementById('finProviderRef').value.trim();if(providerRef)payload.provider_destination_ref=providerRef;try{if(editingFinancialAccountId)await sapi('/api/settings/financial-accounts/'+editingFinancialAccountId,{method:'PATCH',body:JSON.stringify(payload)});else await sapi('/api/settings/financial-accounts',{method:'POST',body:JSON.stringify(payload)});editingFinancialAccountId=null;stoast('Financial settings saved.');await refreshSettings()}catch(err){if(settingsStaleError(err))return;status.textContent=err.message}}
 async function saveMoneyPreferences(e){e.preventDefault();const status=document.getElementById('moneyPreferenceStatus');status.textContent='Saving…';const methods=[...settingsWorkspace.querySelectorAll('[data-money-method]:checked')].map(x=>x.dataset.moneyMethod);const payload={business_id:BUSINESS_ROLES.has(selectedSettingsRole)?Number(selectedSettingsBusinessId):null,default_receive_account_id:document.getElementById('prefReceive').value||null,default_spend_account_id:document.getElementById('prefSpend').value||null,default_payout_account_id:document.getElementById('prefPayout').value||null,accepted_methods:methods,payout_schedule_preference:document.getElementById('prefSchedule').value};try{await sapi('/api/settings/money-preferences/'+encodeURIComponent(selectedSettingsRole),{method:'PUT',body:JSON.stringify(payload)});stoast('Money preferences saved.');await refreshSettings()}catch(err){if(settingsStaleError(err))return;status.textContent=err.message}}
 async function saveBudgetEnvelope(e){e.preventDefault();const status=document.getElementById('budgetCreateStatus');status.textContent='Saving…';const payload={profile_role:selectedSettingsRole,business_id:BUSINESS_ROLES.has(selectedSettingsRole)?Number(selectedSettingsBusinessId):null,label:document.getElementById('budgetLabel').value,purpose:document.getElementById('budgetPurpose').value,linked_financial_account_id:document.getElementById('budgetLinkedAccount').value||null,currency_code:'PHP'};try{await sapi('/api/settings/budgets',{method:'POST',body:JSON.stringify(payload)});stoast('Budget envelope created.');await refreshSettings()}catch(err){if(settingsStaleError(err))return;status.textContent=err.message}}
-async function saveBudgetAllocation(e){e.preventDefault();const status=document.getElementById('budgetAdjustStatus'),id=document.getElementById('budgetAdjustEnvelope').value;if(!id)return status.textContent='Create a budget first.';status.textContent='Saving…';const direction=document.getElementById('budgetAdjustDirection').value,key='budget-'+Date.now()+'-'+Math.random().toString(16).slice(2);try{const payload={direction,entry_type:direction==='credit'?'allocation':'release',amount:settingsExactPesoAmount('budgetAdjustAmount'),note:document.getElementById('budgetAdjustNote').value};await sapi('/api/settings/budgets/'+id+'/entries',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify(payload)});stoast('Budget allocation updated.');await refreshSettings()}catch(err){if(settingsStaleError(err))return;status.textContent=err.message}}
+async function saveBudgetAllocation(e){
+  e.preventDefault();
+  return submitSettingsMoneyIntent('budget',()=>{
+    const id=document.getElementById('budgetAdjustEnvelope').value,direction=document.getElementById('budgetAdjustDirection').value;
+    if(!id)throw new Error('Create a budget first.');
+    if(!['credit','debit'].includes(direction))throw new Error('Choose a budget action.');
+    return {path:'/api/settings/budgets/'+id+'/entries',envelopeId:id,
+      payload:{direction,entry_type:direction==='credit'?'allocation':'release',amount:settingsExactPesoAmount('budgetAdjustAmount'),note:document.getElementById('budgetAdjustNote').value}};
+  },settingsBudgetAcknowledged,()=> 'Budget allocation updated.');
+}
 async function saveBudgetTransfer(e){e.preventDefault();const status=document.getElementById('budgetTransferStatus'),from=document.getElementById('budgetTransferFrom').value,to=document.getElementById('budgetTransferTo').value;status.textContent='Saving…';const key='budget-transfer-'+Date.now()+'-'+Math.random().toString(16).slice(2);try{const r=await sapi('/api/settings/budget-transfers',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify({source_envelope_id:from,destination_envelope_id:to,amount:settingsExactPesoAmount('budgetTransferAmount'),note:document.getElementById('budgetTransferNote').value})});stoast(r.provider_money_moved===false?'Budget reallocated. No provider money moved.':'Budget updated.');await refreshSettings()}catch(err){if(settingsStaleError(err))return;status.textContent=err.message}}
 function syncMovementDestinationOptions(){const type=document.getElementById('movementType')?.value||'transfer',dest=document.getElementById('movementDestination');if(dest)dest.innerHTML=activeFinancialOptions(type==='transfer'?'receive':'payout')}
 async function saveMoneyMovement(e){e.preventDefault();const status=document.getElementById('movementStatus');status.textContent='Creating HOLD request…';const key='money-move-'+Date.now()+'-'+Math.random().toString(16).slice(2);try{const payload={movement_type:document.getElementById('movementType').value,source_financial_account_id:document.getElementById('movementSource').value,destination_financial_account_id:document.getElementById('movementDestination').value,amount:settingsExactPesoAmount('movementAmount'),currency_code:'PHP',note:document.getElementById('movementNote').value};const r=await sapi('/api/settings/money-movements',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify(payload)});stoast(r.execution_status==='HOLD'?'Request saved on HOLD — no money moved.':'Movement request saved.');await refreshSettings()}catch(err){if(settingsStaleError(err))return;status.textContent=err.message}}
 function bootSettings(){
   ensureSettingsWorkspace();
+  window.addEventListener?.('beforeunload',event=>{
+    reconcileSettingsMoneyActor();
+    if(settingsMoneyReviews.size||[...settingsMoneyIntents.values()].some(intent=>intent.state!=='acknowledged')){
+      event.preventDefault();event.returnValue='';
+    }
+  });
   document.addEventListener('abl:profile-state',event=>{
     if(settingsOpenContext&&!settingsAuthorityMatches(settingsOpenContext.authority))discardSettings();
     if(event.detail?.activeRole&&!selectedSettingsRole)selectedSettingsRole=event.detail.activeRole;
