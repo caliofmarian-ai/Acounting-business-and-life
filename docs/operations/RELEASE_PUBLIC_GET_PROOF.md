@@ -20,7 +20,7 @@ Preview pin after coordinating the shared slot.
 
 The artifact contains the full expected source SHA, the application's advertised
 12-character revision, environment, observation time, per-asset SHA256 and
-anonymous denial results. The source checks include the owner Orders component,
+anonymous denial results. The source checks include the owner Orders UI, styles and receivable helper,
 so future counter-order changes cannot pass on a stale served UI. It also checks the current manual staff entry, owner
 AI UI remaining off, and public account intake remaining disabled. A deliberate
 future activation must explicitly update these release expectations.
