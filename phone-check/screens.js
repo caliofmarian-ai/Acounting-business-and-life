@@ -128,7 +128,7 @@
       frame.title = 'Merchant Today și Quick Sale';
       frame.width = '390'; frame.height = '844'; frame.tabIndex = -1;
       frame.setAttribute('sandbox', 'allow-same-origin allow-scripts');
-      frame.src = '/?owner_merchant_screen=1';
+      frame.src = '/api/owner-phone-check/merchant-screen';
       holder.append(frame);
       await journey(frame, expected, control.signal);
       outcome = 'match';
@@ -139,12 +139,16 @@
     }
     if (control.signal.aborted) return;
     status.textContent = messages[outcome];
-    const win = frame?.contentWindow;
+    let width = 0, height = 0;
+    try {
+      width = frame?.contentWindow?.innerWidth || 0;
+      height = frame?.contentWindow?.innerHeight || 0;
+    } catch { /* A rejected navigation can leave an unreadable error document. */ }
     try {
       const response = await fetch('/api/owner-phone-check/result', {
         method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'},
         signal: control.signal, body: JSON.stringify({stage: 'merchant_screens', run, outcome, field, reason,
-          width: win?.innerWidth || 0, height: win?.innerHeight || 0, touch: navigator.maxTouchPoints > 0,
+          width, height, touch: navigator.maxTouchPoints > 0,
           platformAndroid: navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent)})
       });
       if (!response.ok) throw new Error('receipt');
