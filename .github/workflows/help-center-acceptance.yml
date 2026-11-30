@@ -39,6 +39,7 @@ jobs:
       APP_PIN: '0000'
       TZ: UTC
       NODE_ENV: test
+      ACCOUNT_ACCESS_PUBLIC_ENABLED: '1'
       PORT: '3000'
       PAYMONGO_MODE: sandbox
       PAYMONGO_LIVE_ENABLED: 'false'
