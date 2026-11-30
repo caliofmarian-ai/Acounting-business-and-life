@@ -1048,9 +1048,13 @@ function inventoryReadState(state,{savedAt=null,error=null}={}){
   status.appendChild(copy);
   if(toolMenu){
     // Recovery retries the open tool without reloading the page or its draft.
-    if(stockToolActive&&(state==='error'||(cached&&stockToolActive==='purchase'))){
+    if(stockToolActive&&(state==='error'||cached)){
+      const tool=stockToolActive;
       const retry=document.createElement('button');retry.type='button';retry.className='secondary';
-      retry.textContent='Retry this tool';retry.onclick=()=>openStockTool(stockToolActive,{force:true});
+      retry.textContent='Retry this tool';
+      retry.onclick=()=>{
+        if(tool===stockToolActive&&status.contains(retry))return openStockTool(tool,{force:true});
+      };
       status.appendChild(retry);
     }
   }else if(state==='error'||state==='idle'||cached){
