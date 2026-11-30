@@ -30,6 +30,30 @@ export function assertCustomerMoneyGrossRefund900Safety({base,env=process.env}){
   return{...runtime,disposableCi:ci,databaseName:ci?env.PGDATABASE:runtime.databaseName};
 }
 
+export async function assertCustomerMoney900Database({pool,runtime}){
+  const sql=`SELECT current_database() AS name,host(inet_server_addr()) AS address,
+    current_setting('server_version_num')::int AS version,clock_timestamp()::text AS started_at`;
+  if(!runtime.disposableCi){
+    const database=await pool.query(sql);
+    equal(database.rows[0]?.name,runtime.databaseName,'database target mismatch.');
+    return database;
+  }
+  const client=await pool.connect();
+  try{
+    // A Docker PostgreSQL service sees its bridge address inside the container.
+    // The client socket proves the actual destination; DB/version are then read
+    // on that same acquired connection, before any credentials or fixture writes.
+    if(client.connection?.stream?.remoteAddress!=='127.0.0.1')
+      fail('disposable CI requires the actual loopback PostgreSQL client connection.');
+    const database=await client.query(sql);
+    equal(database.rows[0]?.name,runtime.databaseName,'database target mismatch.');
+    const version=Number(database.rows[0]?.version);
+    if(!Number.isSafeInteger(version)||version<160000)
+      fail('disposable CI requires PostgreSQL 16+.');
+    return database;
+  }finally{client.release()}
+}
+
 const MONEY_FIELDS=['purchase_value','confirmed_payments','outstanding_purchases','refunded','pending_payments','pending_refunds'];
 const COUNT_FIELDS=['order_count','failed_payment_count'];
 const cents=value=>{
@@ -190,11 +214,7 @@ export async function runCustomerMoneyGrossRefund900Acceptance({pool,base,secret
   const runtime=assertCustomerMoneyGrossRefund900Safety({base,env});
   if(process.env.AUTH_EMAIL_PROVIDER!=='disabled')fail('runtime email transport is not disabled.');
   if(String(secret||'').length<32)fail('requires the dedicated automation secret.');
-  const database=await pool.query(`SELECT current_database() AS name,host(inet_server_addr()) AS address,
-    current_setting('server_version_num')::int AS version,clock_timestamp()::text AS started_at`);
-  equal(database.rows[0]?.name,runtime.databaseName,'database target mismatch.');
-  if(runtime.disposableCi&&(database.rows[0]?.address!=='127.0.0.1'||Number(database.rows[0]?.version)<160000))
-    fail('disposable CI requires the actual loopback PostgreSQL 16+ database.');
+  const database=await assertCustomerMoney900Database({pool,runtime});
   const {requestJson,expectStatus,qaAccountSession,ensureActiveRole}=helpers;
   const marker=crypto.randomUUID(),payments=[],refunds=[],savedAccounts=[],sessions=[];
   let customer=null,merchant=null,baseline=null,baselineEconomic=null,identityBefore=null,identityTouched=false;

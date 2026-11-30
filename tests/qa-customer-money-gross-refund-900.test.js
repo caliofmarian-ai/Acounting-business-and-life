@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {
-  CUSTOMER_MONEY_GROSS_REFUND_900_WAVE,assertCustomerMoneyGrossRefund900Safety,
+  CUSTOMER_MONEY_GROSS_REFUND_900_WAVE,assertCustomerMoneyGrossRefund900Safety,assertCustomerMoney900Database,
   assertCustomerMoney900Delta,cleanupCustomerMoneyGrossRefund900Fixtures,
   restoreCustomerMoney900Identity,restoreCustomerMoney900Account,runCustomerMoneyGrossRefund900Acceptance
 } from '../qa-customer-money-gross-refund-900.js';
@@ -73,6 +73,59 @@ test('900 unsafe configuration fails before DB, credentials or fixture writes',a
   await assert.rejects(runCustomerMoneyGrossRefund900Acceptance({pool:{query(){touched=true}},base,
     env:{...preview,AUTH_EMAIL_PROVIDER:'resend'},aliases:{},helpers:{qaAccountSession(){touched=true}}}),/disabled/);
   assert.equal(touched,false);
+});
+
+function databasePool({peer='127.0.0.1',name='abl_customer_money_ci',version=160016,queryError=false}={}){
+  const calls=[];
+  const client={connection:{stream:{remoteAddress:peer}},
+    async query(sql){
+      calls.push('client-query');
+      assert.match(sql,/current_database\(\)/);
+      assert.match(sql,/current_setting\('server_version_num'\)/);
+      if(queryError)throw new Error('Synthetic DB inspection failure');
+      return{rowCount:1,rows:[{name,version,address:'172.17.0.2',started_at:'2026-11-30T02:30:00Z'}]};
+    },release(){calls.push('release')}
+  };
+  return{calls,pool:{
+    async connect(){calls.push('connect');return client},
+    async query(){throw new Error('CI inspection must use the same acquired client')}
+  }};
+}
+
+test('900 disposable CI accepts Docker internal server address only when the actual client peer is exact loopback',async()=>{
+  const fake=databasePool(),runtime=assertCustomerMoneyGrossRefund900Safety({base,env:ci});
+  const database=await assertCustomerMoney900Database({pool:fake.pool,runtime});
+  assert.equal(database.rows[0].address,'172.17.0.2');
+  assert.equal(database.rows[0].name,'abl_customer_money_ci');
+  assert.deepEqual(fake.calls,['connect','client-query','release']);
+});
+
+test('900 disposable CI rejects remote, bridge, alternate and absent client peers before SQL and always releases',async()=>{
+  const runtime=assertCustomerMoneyGrossRefund900Safety({base,env:ci});
+  for(const peer of ['172.17.0.2','10.0.0.1','203.0.113.1','::ffff:127.0.0.1','::1','',null]){
+    const fake=databasePool({peer});
+    await assert.rejects(assertCustomerMoney900Database({pool:fake.pool,runtime}),/actual loopback PostgreSQL client/);
+    assert.deepEqual(fake.calls,['connect','release']);
+  }
+});
+
+test('900 disposable CI checks actual DB/version on the acquired client and releases on every failure',async()=>{
+  const runtime=assertCustomerMoneyGrossRefund900Safety({base,env:ci});
+  for(const change of [{name:'business_qa'},{version:150012},{version:null},{version:'invalid'},{queryError:true}]){
+    const fake=databasePool(change);
+    await assert.rejects(assertCustomerMoney900Database({pool:fake.pool,runtime}));
+    assert.deepEqual(fake.calls,['connect','client-query','release']);
+  }
+});
+
+test('900 Preview preserves its native pool-query DB validation without requiring a local TCP peer',async()=>{
+  const runtime=assertCustomerMoneyGrossRefund900Safety({base,env:preview});
+  const result={rowCount:1,rows:[{name:'business_qa',address:'10.0.0.8',version:160016,started_at:'2026-11-30T02:30:00Z'}]};
+  let reads=0;
+  const pool={async query(){reads++;return result},connect(){throw new Error('Preview path must not acquire CI peer')}};
+  assert.equal(await assertCustomerMoney900Database({pool,runtime}),result);
+  assert.equal(reads,1);
+  await assert.rejects(assertCustomerMoney900Database({pool:{query:async()=>({rows:[{name:'production'}]})},runtime}),/database target mismatch/);
 });
 
 const baseline={order_count:3,purchase_value:72.56,confirmed_payments:50.2,
