@@ -1518,7 +1518,7 @@ function catalogEditorId(value){
   const id=Number(value);return Number.isSafeInteger(id)&&id>0?id:null;
 }
 function catalogEditorNodesCurrent(request){return Boolean(request&&document.getElementById('catalogEditorBackdrop')===request.backdrop&&document.getElementById('catalogEditorPanel')===request.panel)}
-function discardCatalogEditorRead(request){if(catalogEditorRequest===request){catalogEditorGeneration++;catalogEditorRequest=null}}
+function discardCatalogEditorRead(request){if(catalogEditorRequest===request&&request.generation===catalogEditorGeneration){catalogEditorGeneration++;catalogEditorRequest=null}}
 function catalogEditorOwnerCurrent(request){
   return Boolean(request&&catalogEditorRequest===request&&request.generation===catalogEditorGeneration
     &&merchantMarketSurface==='catalog'&&merchantMarketContext===request.context
