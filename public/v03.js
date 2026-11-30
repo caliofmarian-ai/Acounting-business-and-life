@@ -344,6 +344,7 @@ function staleMerchantRead(){return Object.assign(new Error('The Merchant contex
 function invalidateMerchantReads(){
   inventoryWrites.invalidate();
   pendingStockPurchase=null;
+  if($('sellMessage'))$('sellMessage').textContent='';
   merchantReadGeneration+=1;merchantReadCache.clear();merchantReadRequests.clear();
   merchantReadLastContext=merchantReadContext();
   inventoryLoadGeneration+=1;inventory=[];products=[];transactions=[];restockSuggestions=[];stockAdjustmentLots=[];preparedRemovalPendingKey=null;
@@ -1932,7 +1933,67 @@ for(const id of ['stockPurchaseQty','stockPurchaseUnit','stockTotalCost','stockR
 $('stockPurchaseUnit').addEventListener('change',()=>{const u=$('stockPurchaseUnit').value,m=unitMeta(u);if(m)syncUnitSelect('stockReorderUnit',m.base);stockPurchasePreview()});
 stockPurchasePreview();
 $('sellProduct').onchange=updateSellPreview;$('sellQty').oninput=updateSellPreview;
-$('sellForm').addEventListener('submit',async e=>{e.preventDefault();$('sellMessage').textContent='Saving sale…';try{const r=await api('/api/product-sales',{method:'POST',body:JSON.stringify({product_id:Number($('sellProduct').value),quantity:Number($('sellQty').value),account:$('sellAccount').value,note:$('sellNote').value})});$('sellMessage').innerHTML=`Saved ${num(r.quantity)} portion(s). Revenue <strong>${money(r.revenue)}</strong>, estimated gross <strong>${money(r.gross_profit)}</strong>.`;e.target.reset();$('sellQty').value=1;$('sellAccount').value='cash';await Promise.all([loadTransactions(),loadStock(),loadProducts(),loadProductSales(),loadProfitability(7),loadProfitability(30)]);invalidateMerchantToday();updateSellPreview()}catch(err){if(err.data?.shortages?.length){$('sellMessage').innerHTML=`<span class="negative">Not enough stock:</span> ${err.data.shortages.map(s=>`${esc(s.item)} needs ${num(s.required)} ${esc(s.unit)}, available ${num(s.available)}`).join(' • ')}`}else $('sellMessage').textContent=err.message}});
+async function submitQuickSale(event){
+  event.preventDefault();
+  const form=event.currentTarget;
+  const write=beginInventoryWrite(form);
+  if(!write)return;
+  const message=$('sellMessage');
+  const context=merchantReadContext();
+  const currentBusiness=()=>merchantReadIsCurrent(context);
+  try{
+    message.textContent='Saving sale…';
+    const uncertain='Sale status unconfirmed. Reopen Quick Sale and check Recent menu sales before recording it again.';
+    let sale;
+    try{
+      sale=await api('/api/product-sales',{method:'POST',body:JSON.stringify({
+        product_id:Number($('sellProduct').value),quantity:Number($('sellQty').value),
+        account:$('sellAccount').value,note:$('sellNote').value
+      })},{isCurrent:currentBusiness});
+    }catch(error){
+      if(!write.isPending())return;
+      if(error.data?.shortages?.length){
+        message.textContent='Not enough stock: '+error.data.shortages.map(s=>
+          s.item+' needs '+num(s.required)+' '+s.unit+', available '+num(s.available)
+        ).join(' • ');
+      }else if(error.merchantTransportFailure||error.status>=500||error instanceof SyntaxError||error instanceof TypeError){
+        message.textContent=uncertain;
+      }else{
+        message.textContent=error.message;
+      }
+      return;
+    }
+    if(!currentBusiness())return;
+    if(!(Number(sale?.id)>0&&Number(sale.quantity)>0&&sale.revenue!=null&&sale.gross_profit!=null)){
+      if(write.isPending())message.textContent=uncertain;
+      return;
+    }
+    invalidateMerchantToday();
+    if(!write.isPending()){
+      if(isMerchantBaseActive()&&!$('viewDashboard').classList.contains('hidden'))await loadMerchantToday({force:true});
+      return;
+    }
+    const confirmation='Saved '+num(sale.quantity)+' portion(s). Revenue '+money(sale.revenue)+', estimated gross '+money(sale.gross_profit)+'.';
+    message.textContent=confirmation;
+    const resetDraft=write.accept();
+    if(resetDraft){
+      form.reset();
+      $('sellQty').value=1;
+      $('sellAccount').value='cash';
+    }
+    const reads=[loadProductSales(),loadTransactions(),loadStock(),loadProfitability(7),loadProfitability(30)];
+    if(resetDraft)reads.push(loadProducts());
+    const results=await Promise.allSettled(reads);
+    if(!write.isPending())return;
+    if(results.some(result=>result.status==='rejected')){
+      message.textContent=confirmation+' Some figures could not refresh. Reopen the view to refresh them.';
+    }
+    updateSellPreview();
+  }finally{
+    write.finish();
+  }
+}
+$('sellForm').addEventListener('submit',submitQuickSale);
 
 
 for(const id of ['preparedRemovalProduct','preparedRemovalReason','preparedRemovalQty','preparedRemovalNote']){
@@ -2002,7 +2063,10 @@ function setView(name){
   document.querySelectorAll('.bottomNav button').forEach(b=>{const current=b.dataset.view===name;b.classList.toggle('active',current);if(current)b.setAttribute?.('aria-current','page');else b.removeAttribute?.('aria-current')});
   if(typeof CustomEvent==='function')document.dispatchEvent(new CustomEvent('abl:merchant-local-view',{detail:{name}}));
   window.scrollTo({top:0,behavior:'smooth'});
-  if(name==='Sell')updateSellPreview();
+  if(name==='Sell'){
+    $('sellMessage').textContent='';
+    updateSellPreview();
+  }
   loadMerchantView(name).catch(error=>{if(!error.staleMerchantRead)console.error(error)});
 }
 async function openInventoryNotificationContext({inventoryId=null,lotId=null}={}){
