@@ -1,0 +1,9 @@
+#screenHolder { max-width: 100%; overflow-x: auto; }
+#screenHolder iframe {
+  display: block;
+  width: 390px;
+  height: 844px;
+  max-width: none;
+  border: 0;
+  pointer-events: none;
+}

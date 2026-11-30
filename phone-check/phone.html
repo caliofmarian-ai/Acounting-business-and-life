@@ -1,4 +1,4 @@
-<!doctype html><html lang="ro"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><title>Verificare pe telefon · Business &amp; Life</title><link rel="stylesheet" href="/merchant-operator.css"><script defer src="/session-security.js"></script><script defer src="/api/owner-phone-check/client.js"></script></head>
+<!doctype html><html lang="ro"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><title>Verificare pe telefon · Business &amp; Life</title><link rel="stylesheet" href="/merchant-operator.css"><script defer src="/session-security.js"></script><link rel="stylesheet" href="/api/owner-phone-check/screens.css"><script defer src="/api/owner-phone-check/screens.js"></script><script defer src="/api/owner-phone-check/client.js"></script></head>
 <body><main class="terminal"><header><div class="brand">Business &amp; Life <small>Verificare pe telefon</small></div></header>
 <section class="panel"><h1>Vânzări Quick Sale</h1><p id="salesState" role="status">Citesc istoricul și totalurile afacerii tale…</p>
 <label id="businessLabel" hidden>Afacere<select id="business"></select></label>
@@ -7,6 +7,9 @@
 <div class="item"><strong>Total vânzări finalizate, inclusiv comenzi</strong><span id="completed"></span></div>
 <div class="item"><strong>Total încasat, inclusiv comenzi</strong><span id="cash"></span></div>
 <h2>Ultimele vânzări</h2><ul id="rows"></ul></div><button id="refresh" type="button" class="muted">Recitește datele</button></section>
+<section class="panel"><h2>Ecranele Merchant la 390 × 844</h2>
+<p id="screenStatus" role="status">Aștept identificarea afacerii.</p>
+<div id="screenHolder" inert></div></section>
 <section class="panel"><h2>Corecție vocală pe ciornă</h2><p id="voiceInfo" role="status">Pregătesc proba pentru catalogul afacerii.</p>
 <div id="voiceControls" hidden><label>Limba comenzii<select id="language"><option value="en-PH">English (Philippines)</option><option value="fil-PH">Filipino</option></select></label>
 <p id="prompt"></p><p class="safety">Când pornești microfonul, Chrome poate folosi serviciul de recunoaștere vocală al telefonului. Dacă asistentul Merchant este disponibil, primește textul pentru ciornă. Raportul tehnic conține doar rezultate, fără audio, transcriere sau sume.</p>

@@ -57,12 +57,14 @@
     el('figures').hidden=false;
   }
   async function load(wanted){
+    window.OwnerMerchantScreens.cancel();
     stop();version++;processing=false;el('language').disabled=false;bid=wanted;run=crypto.randomUUID();line=null;aiDraft=null;phase='loading';
     const s=stamp();el('voiceControls').hidden=el('figures').hidden=true;el('heard').textContent=el('draft').textContent=el('report').textContent='';
     el('salesState').textContent='Citesc istoricul și totalurile…';el('voiceInfo').textContent='Pregătesc proba vocală…';
     try{
       const data=await request(path('sales',s));if(!current(s))return;
       bid=Number(data.business.id);displaySales(data);
+      void window.OwnerMerchantScreens.start(data,s.run);
       el('report').textContent='Rezultatul comparației a fost transmis. Referință '+run.slice(0,8)+'.';
     }catch(e){if(!current(s))return;
       el('salesState').textContent=e.status===401?'Sesiunea a expirat. Redeschide linkul și autentifică-te.':e.status===403?'Contul nu are un spațiu Merchant autorizat pentru această verificare.':'Nu am putut citi datele. Apasă „Recitește datele”.';
@@ -125,7 +127,7 @@
   el('business').onchange=()=>void load(Number(el('business').value));
   el('refresh').onclick=()=>void load(bid);
   document.addEventListener('visibilitychange',()=>{if(document.hidden&&recognizer)stop()});
-  window.addEventListener('pagehide',()=>{version++;stop()});
+  window.addEventListener('pagehide',()=>{version++;stop();window.OwnerMerchantScreens.cancel()});
   window.addEventListener('pageshow',e=>{if(e.persisted)void load()});
   void load();
 })();
