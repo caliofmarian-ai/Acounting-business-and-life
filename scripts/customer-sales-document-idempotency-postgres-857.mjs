@@ -16,6 +16,14 @@ const pool=new pg.Pool({...poolConfig,max:2}),single=new pg.Pool({...poolConfig,
 const lockKey=id=>'customer-sales-document-order:'+id;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return{promise,resolve};}
+async function observe(promise,label){
+  let timeout;
+  try{
+    return await Promise.race([promise,new Promise((_,reject)=>{
+      timeout=setTimeout(()=>reject(Error('Timed out observing '+label)),10000);
+    })]);
+  }finally{clearTimeout(timeout)}
+}
 function observedPool(source,{before=async()=>{},after=async()=>{}}={}){
   return{
     query:(...args)=>source.query(...args),
@@ -137,19 +145,21 @@ try{
     before:async(sql,p,client)=>{
       if(sql.includes('pg_advisory_lock(')&&p[0]===lockKey(102)&&++lockCalls===2)
         secondWaiting.resolve(client.processID);
-      if(sql.includes('SELECT o.*,b.name business_name')&&p[0]===102)snapshotReads++;
+      if(sql.includes('SELECT o.*,b.name business_name')&&Number(p[0])===102)snapshotReads++;
     },
     after:async(sql,p)=>{
-      if(sql.includes('INSERT INTO customer_sales_documents')&&p[0]===102&&++inserts===1){
+      // pg returns BIGINT identities as strings; observe the real insert's
+      // numeric identity rather than waiting forever for a JS number.
+      if(sql.includes('INSERT INTO customer_sales_documents')&&Number(p[0])===102&&++inserts===1){
         documentInserted.resolve();await documentGate.promise;
       }
     }
   }));
   const first=concurrent(102,'postgres_concurrent_102');
-  await documentInserted.promise;
+  await observe(documentInserted.promise,'first immutable document insert');
   await settle(102);
   const second=concurrent(102,'postgres_concurrent_102');
-  const secondPid=await secondWaiting.promise;
+  const secondPid=await observe(secondWaiting.promise,'second request lock wait');
   let waiterObserved=false;
   for(let i=0;i<100;i++){
     const waiting=await admin.query("SELECT 1 FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted",[secondPid]);
@@ -190,7 +200,7 @@ try{
   heldAdminKey=lockKey(105);
   await admin.query('SELECT pg_advisory_lock(hashtextextended($1,0))',[heldAdminKey]);
   const unauthorized=revokeWhileWaiting(105,'postgres_revoke_while_waiting_105');
-  await waitStarted.promise;
+  await observe(waitStarted.promise,'revoked sender lock wait');
   await admin.query('UPDATE business_memberships SET active=FALSE WHERE account_id=81');
   await admin.query('SELECT pg_advisory_unlock(hashtextextended($1,0))',[heldAdminKey]);heldAdminKey=null;
   assert.equal((await unauthorized).status,403);
