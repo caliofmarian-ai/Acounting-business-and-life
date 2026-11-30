@@ -13,7 +13,11 @@
  const h=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const amount=x=>new Intl.NumberFormat(state.locale,{style:'currency',currency:'PHP'}).format(Number(x||0));
  const show=(id,visible)=>byId(id).classList.toggle('hidden',!visible);
- const message=x=>{byId('status').textContent=String(x||'').slice(0,360)};
+ const renderMessage=()=>{byId('status').textContent=String(state.notice?.()||'').slice(0,360)};
+ function message(value){
+  const key=typeof value==='function'?null:Object.keys(copy[state.locale]).find(key=>t(key)===String(value||''));
+  state.notice=typeof value==='function'?value:key?()=>t(key):()=>String(value||'');renderMessage();
+ }
  const positive=x=>Number.isSafeInteger(Number(x))&&Number(x)>0;
  const uuid=x=>typeof x==='string'&&/^[0-9a-f-]{36}$/i.test(x);
  const ticket=()=>({epoch:state.epoch,session:state.session,csrf:state.csrf});
@@ -24,7 +28,7 @@
  function clearQuote(){state.quote=null;state.approval=null;byId('confirmationPin').value='';byId('review').replaceChildren();byId('quoteExpiry').textContent='';show('reviewPanel',false);show('uncertainWarning',false)}
  function resetDraft(){stopMic();window.speechSynthesis?.cancel();state.draft=null;state.pending=null;state.source='manual_counter';clearQuote();byId('customerName').value='';byId('transcript').value='';renderDraft();controls()}
  function clearPrivate(){
-  state.unresolved=state.unresolved||Boolean(state.pending);state.epoch++;state.csrf='';state.session=null;state.products=[];state.orders=[];state.pair='';resetDraft();
+  state.unresolved=state.unresolved||Boolean(state.pending);state.epoch++;state.csrf='';state.session=null;state.products=[];state.orders=[];state.pair='';resetDraft();message('');
   for(const id of ['catalog','orders','operatorName','manualProduct','manualVariant','manualOptions','operatorChoice'])byId(id).replaceChildren();
   for(const id of ['operatorPin','pairCode','confirmationPin'])byId(id).value='';
   byId('aiConsent').checked=false;show('shiftLogin',false);show('ownerWarning',false);show('workPanel',false);show('pairPanel',true);show('aiPanel',false);show('reconnectShift',false);show('handoffWarning',state.unresolved);controls();
@@ -164,7 +168,7 @@
    const result=await api('/api/orders/operator/confirm',{method:'POST',auth:x,data:{signed_quote:pending.signed_quote,request_key:pending.request_key,challenge_id:pending.challenge_id,operator_confirmed:true,pin}});
    if(!bound(result,pending)||!positive(result.order_id)||typeof result.order_number!=='string'||!result.order_number||typeof result.replayed!=='boolean'||typeof result.order_status!=='string'||typeof result.payment_status!=='string'||result.currency_code!=='PHP'||!Number.isFinite(Number(result.total))||Number(result.total)<0||!result.replayed&&Math.round(Number(result.total)*100)!==pending.signed_quote.quote.total_centavos)throw new Error(t('uncertain'));
    await verifyCurrent(x);if(!current(x)||state.pending!==pending)return;
-   const confirmed=`${t(result.replayed?'recovered':'saved')}: ${result.order_number} · ${statusLabel(result.order_status)} · ${statusLabel(result.payment_status)} · ${amount(result.total)}`;
+   const confirmed=()=>`${t(result.replayed?'recovered':'saved')}: ${result.order_number} · ${statusLabel(result.order_status)} · ${statusLabel(result.payment_status)} · ${amount(result.total)}`;
    resetDraft();message(confirmed);
    // A list refresh cannot turn an acknowledged durable order into an uncertain result.
    try{await loadOrders(x)}catch(refreshError){if(refreshError.status===401||refreshError.code==='OPERATOR_OWNER_SESSION')handleError(refreshError,x)}if(current(x))message(confirmed);
@@ -177,7 +181,7 @@
  byId('readBack').onclick=()=>{
   if(!state.quote||!window.speechSynthesis||!window.SpeechSynthesisUtterance){message(t('readUnavailable'));return}window.speechSynthesis.cancel();const q=state.quote.quote,words=[q.customer_name||t('walkIn'),...q.line_items.map(l=>`${l.quantity} ${l.name}. ${lineOptions(l)}`),`${t('total')}: ${amount(q.total_centavos/100)}`,t('cashTerms')].join('. ');const speech=new window.SpeechSynthesisUtterance(words);speech.lang=state.locale;window.speechSynthesis.speak(speech);
  };
- byId('language').onchange=()=>{stopMic();window.speechSynthesis?.cancel();state.locale=byId('language').value==='fil-PH'?'fil-PH':'en-PH';document.documentElement.lang=state.locale;for(const el of document.querySelectorAll('[data-i18n]'))el.textContent=t(el.dataset.i18n);renderDraft();renderReview();if(state.session)renderOrders();controls()};
+ byId('language').onchange=()=>{stopMic();window.speechSynthesis?.cancel();state.locale=byId('language').value==='fil-PH'?'fil-PH':'en-PH';document.documentElement.lang=state.locale;for(const el of document.querySelectorAll('[data-i18n]'))el.textContent=t(el.dataset.i18n);renderDraft();renderReview();if(state.session)renderOrders();renderMessage();controls()};
  async function recheck(){if(state.busy||document.hidden)return;if(!state.session){await loadSession();return}const x=ticket();try{await verifyCurrent(x);controls()}catch(err){handleError(err,x)}}
  byId('reconnectShift').onclick=()=>void recheck();byId('resumeAfterReview').onclick=()=>{if(state.busy||state.pending)return;state.unresolved=false;show('handoffWarning',false);controls()};
  document.addEventListener('visibilitychange',()=>{if(document.hidden){stopMic();window.speechSynthesis?.cancel();byId('confirmationPin').value='';byId('operatorPin').value='';show('workPanel',false)}else void recheck()});

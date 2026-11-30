@@ -12,6 +12,7 @@ on:
       - 'scripts/merchant-team-terminal-browser-863.mjs'
       - 'qa-merchant-team-terminal-863.js'
       - 'tests/merchant-operator-ui-863.test.js'
+      - 'tests/merchant-team-owner-context-863.test.js'
       - '.github/workflows/merchant-team-terminal-http-863.yml'
   workflow_dispatch:
 

@@ -285,6 +285,8 @@ test('English/Filipino switching preserves the draft and never triggers backgrou
   await h.fire('microphone');assert.equal(h.speechStarts(), 0, 'Speech requires explicit consent');
   h.node('language').value = 'fil-PH';await h.fire('language', 'change');
   assert.equal(h.document.documentElement.lang, 'fil-PH');assert.match(h.node('confirmButton').textContent, /Kumpirmahin/);
+  assert.match(h.node('status').textContent, /Pumayag muna/);
+  assert.doesNotMatch(h.node('status').textContent, /Accept text processing/);
   assert.match(h.node('orders').textContent, /Naghihintay sa customer/);assert.match(h.node('orders').textContent, /Hindi pa bayad/);
   assert.doesNotMatch(h.node('orders').textContent, /awaiting_customer_presence/);
   assert.match(h.node('draft').innerHTML, /First synthetic operator product/);
@@ -296,4 +298,17 @@ test('English/Filipino switching preserves the draft and never triggers backgrou
   assert.match(h.node('orders').textContent, /Awaiting customer presence/);assert.match(h.node('orders').textContent, /Unpaid/);
   assert.deepEqual(h.calls('/approval')[0].body.signed_quote, original);assert.equal(h.calls('/confirm').length, 0);
   assert.equal(h.calls('/voice/turn').length, 0);
+});
+
+test('saved order acknowledgement changes language and is cleared before page handoff', async () => {
+  const h = harness();await h.ready();await h.quote();await h.confirm();
+  assert.match(h.node('status').textContent, /Order saved: SYNTHETIC-ORDER-501/);
+  h.node('language').value = 'fil-PH';await h.fire('language', 'change');
+  assert.match(h.node('status').textContent, /Nai-save ang order: SYNTHETIC-ORDER-501/);
+  assert.match(h.node('status').textContent, /Hindi pa bayad/);
+  assert.equal(h.calls('/confirm').length, 1);
+  await h.emit('window', 'pagehide');assertPrivateCleared(h);
+  assert.equal(h.node('status').textContent, '');
+  h.node('language').value = 'en-PH';await h.fire('language', 'change');
+  assert.equal(h.node('status').textContent, '', 'A locale change cannot restore the previous private acknowledgement');
 });

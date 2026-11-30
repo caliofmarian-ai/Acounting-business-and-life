@@ -176,7 +176,8 @@ try {
     await draft(page, first);await quote(page);assert.equal((await counts(first)).orders, 0);
     assert.ok((await page.locator('#confirmButton').boundingBox()).height >= 44);
     await screenshot(page, 'review-en');await page.locator('#language').selectOption('fil-PH');
-    assert.match(await page.locator('#confirmButton').textContent(), /Kumpirmahin/);await noOverflow(page);await screenshot(page, 'review-fil');
+    assert.match(await page.locator('#confirmButton').textContent(), /Kumpirmahin/);
+    assert.match(await page.locator('#status').textContent(), /Suriin ang bawat item/);await noOverflow(page);await screenshot(page, 'review-fil');
     await page.locator('#language').selectOption('en-PH');assert.match(await page.locator('#confirmButton').textContent(), /Confirm unpaid/);
   });
   let rejectedPayload;
