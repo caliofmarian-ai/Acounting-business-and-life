@@ -329,7 +329,12 @@ test('real Chrome preserves current forms, profile navigation and mobile geometr
     window.BusinessLifeShell={getProfileState:()=>BusinessLifeProfileState,
       openFeatureWorkspace(id){document.getElementById(id).classList.remove('hidden');document.dispatchEvent(new CustomEvent('abl:feature-workspace',{detail:{workspaceId:id}}));return true},
       showActiveWorkspace(){},openAccountSettings(){}};
-    window.fetch=(path,options={})=>new Promise((resolve,reject)=>browserRequests.push({path,options,reject,resolve:data=>resolve({ok:true,status:200,json:async()=>data})}));
+    // Browser-native DOM/events with synthetic transport only. These fixtures
+    // never issue a request to a deployed financial endpoint or a database.
+    window.fetch=(path,options={})=>new Promise((resolve,reject)=>browserRequests.push({path,options,reject,
+      resolve:(data,status=200)=>resolve({ok:status>=200&&status<300,status,json:async()=>data}),
+      truncate:()=>resolve({ok:true,status:201,json:async()=>{throw new SyntaxError('Synthetic truncated success JSON')}})
+    }));
   `;
   const driver=`(async()=>{
     const check=(condition,label)=>{if(!condition)throw new Error(label);browserChecks.push(label)};
@@ -361,13 +366,75 @@ test('real Chrome preserves current forms, profile navigation and mobile geometr
     check(browserRequests[index].options.method==='PUT','explicit save still submits its write');
     state('customer');await loaded('customer');const before=browserRequests.length;browserRequests[index].resolve({saved:true});await new Promise(resolve=>setTimeout(resolve,0));
     check(browserRequests.length===before&&!document.getElementById('roleToast').textContent,'old save does not reload or toast in a new profile');
+
+    const moneySnapshot=()=>({...browserSnapshot(),budgets:[11,12].map(id=>({id,profile_role:'merchant',business_id:1,status:'active',
+      label:'Synthetic native budget '+id,purpose:'custom',allocated_budget:100,currency_code:'PHP'})),
+      profile_fund_scopes:[{profile_role:'merchant',business_id:1,label:'Synthetic native Merchant',currency_code:'PHP',transferable_balance:100},
+        {profile_role:'supplier',business_id:2,label:'Synthetic native Supplier',currency_code:'PHP',transferable_balance:100}]});
+    const moneyLoaded=async()=>{
+      const start=browserRequests.length,pending=api.open('merchant');browserRequests[start].resolve(moneySnapshot());await pending;
+      workspace.querySelector('[data-profile-settings-view="finance"]').click();workspace.querySelector('details.settingsAdvanced').open=true;
+    };
+    const moneyCases=[{name:'profile funds',form:'profileFundTransferForm',button:'profileFundSubmit',review:'profileFundReviewed',amount:'profileFundAmount',note:'profileFundNote',
+      fields:{profileFundFrom:'merchant|1',profileFundTo:'supplier|2',profileFundAmount:'10.00',profileFundNote:'Original native fund instruction'},
+      edits:{profileFundFrom:'supplier|2',profileFundTo:'merchant|1',profileFundAmount:'25.50',profileFundNote:'Current native fund edit'},
+      path:'/api/settings/profile-fund-transfers',ack:request=>({id:101,public_id:'pft_'+'a'.repeat(32),...JSON.parse(request.options.body),
+        amount:Number(JSON.parse(request.options.body).amount),status:'succeeded',transfer_type:'INTERNAL_PROFILE_FUNDS',platform_fee:0,provider_money_moved:false})},
+      ...['credit','debit'].map(direction=>({name:'budget '+direction,form:'budgetAdjustForm',button:'budgetAdjustSubmit',review:'budgetAdjustReviewed',amount:'budgetAdjustAmount',note:'budgetAdjustNote',
+        fields:{budgetAdjustEnvelope:'11',budgetAdjustDirection:direction,budgetAdjustAmount:'10.00',budgetAdjustNote:'Original native '+direction+' instruction'},
+        edits:{budgetAdjustEnvelope:'12',budgetAdjustDirection:direction==='credit'?'debit':'credit',budgetAdjustAmount:'25.50',budgetAdjustNote:'Current native '+direction+' edit'},
+        path:'/api/settings/budgets/11/entries',ack:request=>({id:'201',entry_key:request.options.headers['Idempotency-Key'],envelope_id:'11',...JSON.parse(request.options.body),
+          amount:Number(JSON.parse(request.options.body).amount).toFixed(2),source_type:'manual_plan',source_id:'',actor_account_id:'1',balance_type:'planned_allocation',provider_money_moved:false})}))];
+    const fill=fields=>{for(const[id,value]of Object.entries(fields))document.getElementById(id).value=value};
+    const sameInstruction=(request,original)=>request.path===original.path&&request.options.body===original.options.body
+      &&request.options.headers['Idempotency-Key']===original.options.headers['Idempotency-Key'];
+    for(const scenario of moneyCases){
+      const moneyCheck=(condition,label)=>check(condition,'money: '+scenario.name+' — '+label);
+      state('merchant');await moneyLoaded();fill(scenario.fields);document.getElementById('roleToast').textContent='';
+      let form=document.getElementById(scenario.form),button=document.getElementById(scenario.button),start=browserRequests.length;
+      button.click();button.click();form.dispatchEvent(new Event('submit',{cancelable:true}));
+      const original=browserRequests[start];
+      moneyCheck(browserRequests.length===start+1&&original.path===scenario.path&&original.options.method==='POST'
+        &&button.disabled&&Object.keys(scenario.fields).every(id=>document.getElementById(id).disabled),'held double submit sends one POST');
+      // The synthetic server has accepted the original instruction, but its
+      // success body is truncated. The next lost reply is also indeterminate.
+      const accepted=scenario.ack(original);original.truncate();await until(()=>!document.getElementById(scenario.button).disabled);
+      fill(scenario.edits);start=browserRequests.length;button.click();
+      const retry=browserRequests[start];
+      moneyCheck(browserRequests.length===start+1&&sameInstruction(retry,original),'truncated success retry preserves original key and body');
+      retry.reject(new Error('Synthetic response lost after accepted instruction'));await until(()=>!document.getElementById(scenario.button).disabled);
+      document.getElementById('settingsBack').click();document.getElementById('settingsBack').click();await moneyLoaded();
+      moneyCheck(Object.entries(scenario.fields).every(([id,value])=>document.getElementById(id).value===value),'Back and reopen retain the original instruction');
+      form=document.getElementById(scenario.form);button=document.getElementById(scenario.button);fill(scenario.edits);start=browserRequests.length;button.click();
+      const recovered=browserRequests[start];
+      moneyCheck(browserRequests.length===start+1&&sameInstruction(recovered,original),'lost-response replay after reopen preserves original key and body');
+      recovered.resolve(accepted,201);await until(()=>browserRequests.length===start+2);
+      browserRequests[start+1].resolve(moneySnapshot());await until(()=>document.getElementById(scenario.amount)?.value==='');
+      const confirmedCount=browserRequests.length;form.dispatchEvent(new Event('submit',{cancelable:true}));
+      moneyCheck(browserRequests.length===confirmedCount,'confirmed detached form cannot repeat the write');
+
+      // Simulate ending this authenticated session while a fresh write is held.
+      // A new session must see no old fields and cannot silently replace it.
+      fill(scenario.fields);document.getElementById('roleToast').textContent='';start=browserRequests.length;document.getElementById(scenario.button).click();
+      const previousSession=browserRequests[start];window.browserAuthed=false;document.dispatchEvent(new CustomEvent('abl:auth-expired'));
+      window.browserAuthed=true;state('merchant');await moneyLoaded();
+      moneyCheck(document.getElementById(scenario.amount).value===''&&document.getElementById(scenario.note).value===''
+        &&!workspace.textContent.includes(scenario.fields[scenario.note]),'session handoff clears the private instruction');
+      const handoffCount=browserRequests.length;fill(scenario.edits);document.getElementById(scenario.form).dispatchEvent(new Event('submit',{cancelable:true}));
+      document.getElementById(scenario.button).click();previousSession.resolve(scenario.ack(previousSession),201);await new Promise(resolve=>setTimeout(resolve,0));
+      moneyCheck(browserRequests.length===handoffCount&&document.getElementById(scenario.button).disabled
+        &&document.getElementById(scenario.review).hidden===false&&!document.getElementById('roleToast').textContent
+        &&document.getElementById(scenario.note).value===scenario.edits[scenario.note],'handoff blocks replacement writes and ignores the old success');
+      document.getElementById(scenario.review).click();
+      moneyCheck(browserRequests.length===handoffCount&&!document.getElementById(scenario.button).disabled,'history review acknowledgement sends no financial request');
+    }
     window.browserAuthed=false;document.dispatchEvent(new CustomEvent('abl:auth-expired'));
     check(workspace.textContent===''&&workspace.classList.contains('hidden'),'auth expiry clears private DOM');
     check(browserErrors.length===0,'no browser JavaScript errors');
   })().then(()=>finish(null),error=>finish(error.message));
-  function finish(error){parent.postMessage({type:'settings-browser-result',report:{error,checks:browserChecks,errors:browserErrors,width:innerWidth}},location.origin)}
+  function finish(error){parent.postMessage({type:'settings-browser-result',report:{error,checks:browserChecks,money_scenarios:browserChecks.filter(label=>label.startsWith('money: ')),errors:browserErrors,width:innerWidth}},location.origin)}
   `;
-  const css=readFileSync(new URL('../public/profile-settings.css',import.meta.url),'utf8');
+  const css=readFileSync(process.env.ABL_SETTINGS_CSS||new URL('../public/profile-settings.css',import.meta.url),'utf8');
   const server=createServer((req,res)=>{
     if(req.url==='/settings.js'){res.setHeader('Content-Type','text/javascript');return res.end(source)}
     if(req.url==='/settings.css'){res.setHeader('Content-Type','text/css');return res.end(css)}
@@ -388,6 +455,8 @@ test('real Chrome preserves current forms, profile navigation and mobile geometr
     assert.ok(match,'Browser must complete the actual-source acceptance and report its result.');
     const report=JSON.parse(match[1].replaceAll('&quot;','"').replaceAll('&amp;','&').replaceAll('&gt;','>').replaceAll('&lt;','<'));
     assert.equal(report.error,null,JSON.stringify(report));assert.deepEqual(report.errors,[]);assert.ok(report.checks.length>=30);assert.equal(report.width,390);
-    t.diagnostic(JSON.stringify({browser_checks:report.checks.length,width:report.width,errors:report.errors}));
+    assert.equal(report.money_scenarios.length,24,'All three financial instructions must complete all eight native-browser scenarios.');
+    t.diagnostic(JSON.stringify({browser_checks:report.checks.length,width:report.width,errors:report.errors,
+      transport:'synthetic only; no deployed financial API or database writes',money_scenarios:report.money_scenarios}));
   }finally{await new Promise(resolve=>server.close(resolve));rmSync(directory,{recursive:true,force:true})}
 });

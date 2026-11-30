@@ -2,6 +2,7 @@ name: Settings money intent exact-head 904
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - public/profile-settings-ui.js
       - public/profile-settings.css
@@ -11,6 +12,12 @@ on:
       - tests/helpers/profile-settings-money-harness.js
       - .github/workflows/settings-money-intents-904.yml
   workflow_dispatch:
+    inputs:
+      verify_preview:
+        description: Verify the exact assets deployed at preview.caliof.com using synthetic browser transport.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -33,6 +40,79 @@ jobs:
           sha256sum public/profile-settings-ui.js tests/helpers/profile-settings-money-harness.js
           node --version
           google-chrome --version
+      - name: Verify opt-in Preview assets
+        if: >-
+          ${{ (github.event_name == 'workflow_dispatch' && inputs.verify_preview == true) ||
+              (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+               github.event.label.name == 'status:preview-qa' && github.event.pull_request.number == 908) }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {appendFileSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+          import {join} from 'node:path';
+
+          const origin=new URL('https://preview.caliof.com'),expectedSha=process.env.EXPECTED_SHA;
+          assert.ok(/^[a-f0-9]{40}$/.test(expectedSha||''),'An exact 40-character checkout SHA is required.');
+
+          async function publicBytes(path,limit,contentTypes){
+            const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
+            try{
+              const response=await fetch(new URL(path,origin),{
+                method:'GET',redirect:'error',credentials:'omit',cache:'no-store',signal:controller.signal,
+                headers:{Accept:contentTypes.join(', '),'Cache-Control':'no-cache'}
+              });
+              assert.ok(response.status===200,'Preview '+path+' must return HTTP 200.');
+              const type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+              assert.ok(contentTypes.includes(type),'Unexpected content type for Preview '+path+'.');
+              const length=response.headers.get('content-length');
+              assert.ok(length===null||(/^\d+$/.test(length)&&BigInt(length)<=BigInt(limit)),
+                'Preview '+path+' exceeds the response size limit.');
+              assert.ok(response.body,'Preview '+path+' has no response body.');
+              const chunks=[];let size=0;
+              for await(const chunk of response.body){
+                size+=chunk.byteLength;
+                assert.ok(size<=limit,'Preview '+path+' exceeds the response size limit.');
+                chunks.push(Buffer.from(chunk));
+              }
+              assert.ok(size>0,'Preview '+path+' returned an empty response.');
+              return Buffer.concat(chunks,size);
+            }finally{clearTimeout(timer);controller.abort()}
+          }
+          async function previewRevision(){
+            const bytes=await publicBytes('/health',32*1024,['application/json']);
+            let health;
+            try{health=JSON.parse(bytes.toString('utf8'))}catch{throw new Error('Preview health did not return valid JSON.')}
+            assert.ok(health?.ok===true&&health?.deployment?.environment==='qa',
+              'The Preview target must report healthy QA status.');
+            assert.ok(health.deployment.revision===expectedSha.slice(0,12),
+              'Preview revision must match the exact checkout SHA prefix.');
+            return {environment:'qa',revision:health.deployment.revision};
+          }
+
+          const before=await previewRevision();
+          const assets=[
+            {path:'/profile-settings-ui.js',file:'public/profile-settings-ui.js',limit:512*1024,types:['application/javascript','text/javascript']},
+            {path:'/profile-settings.css',file:'public/profile-settings.css',limit:256*1024,types:['text/css']}
+          ];
+          const downloaded=[];
+          for(const asset of assets){
+            const expected=readFileSync(asset.file),bytes=await publicBytes(asset.path,asset.limit,asset.types);
+            assert.ok(bytes.equals(expected),'Preview '+asset.path+' bytes differ from the exact checkout.');
+            downloaded.push({...asset,bytes,sha256:createHash('sha256').update(bytes).digest('hex')});
+          }
+          const after=await previewRevision();
+          const directory=mkdtempSync(join(process.env.RUNNER_TEMP,'settings-preview-904-'));
+          for(const asset of downloaded)writeFileSync(join(directory,asset.path.slice(1)),asset.bytes);
+          const evidence={event:'preview_assets_verified',expected_sha:expectedSha,origin:origin.origin,
+            deployment_before:before,deployment_after:after,
+            assets:downloaded.map(asset=>({path:asset.path,bytes:asset.bytes.length,sha256:asset.sha256,matches_checkout:true})),
+            scope:'Public deployed component bytes; subsequent browser requests use synthetic transport.'};
+          writeFileSync(join(directory,'preview-assets-evidence.json'),JSON.stringify(evidence)+'\n');
+          appendFileSync(process.env.GITHUB_ENV,'ABL_SETTINGS_SOURCE='+join(directory,'profile-settings-ui.js')+'\n'
+            +'ABL_SETTINGS_CSS='+join(directory,'profile-settings.css')+'\n');
+          console.log(JSON.stringify(evidence));
+          NODE
       - name: Complete source intent, amount and real browser regressions
         run: >-
           node --test
