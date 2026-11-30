@@ -108,7 +108,17 @@ async function languageOpen(){
 async function openLanguage(){
   await page.locator('#accountAvatarButton').click();
   await page.locator('#accountHomeSettings').click();
+  // Reopening keeps the prior settings DOM visible during its new read. Wait
+  // for this read/render before clicking its fresh, initially closed accordion;
+  // otherwise an old accordion click can be replaced by the arriving snapshot.
+  const refreshed=page.waitForResponse(response=>response.url()===prefsPath&&response.request().method()==='GET');
   await page.locator('#accountNotifications').click();
+  const response=await refreshed;assert.equal(response.status(),200,'Reopened settings reads current preferences');
+  await response.finished();
+  await page.waitForFunction(()=>{
+    const body=document.getElementById('notificationBody');
+    return body&&body.getAttribute('aria-busy')!=='true'&&body.querySelector('#notificationLocale');
+  });
   await languageOpen();
 }
 async function choose(locale){await languageOpen();await page.locator('#notificationLocale').selectOption(locale)}
