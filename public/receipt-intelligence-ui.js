@@ -1,12 +1,20 @@
-// Receipt Intelligence is a review-only companion to the existing Merchant Receipt Vault.
-// It must never call an Inventory/Accounting mutation route.
+// Drafts and reviews never write stock. A separately authorized, explicit final
+// confirmation uses the canonical atomic receipt-receiving operation.
 (()=>{
   const BASE='/api/procurement',ROOT=BASE+'/receipt-intelligence';
   let overlay=null,businessId=null,selected=null,draft=null,inventory=[],key=null,providerReady=false;
+  let viewEpoch=0,receivingGeneration=0,receivingMount=null;
   const $=(s,root=overlay||document)=>root?.querySelector(s);
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','"':'&#39;'}[c]));
   const peso=v=>v==null?'Unknown':'₱'+new Intl.NumberFormat('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(v)||0);
   const ref=()=>('receipt-review-'+Date.now()+'-'+Math.random().toString(36).slice(2,15));
+  const sessionStamp=()=>window.ABLSession?.authenticated()?String(window.ABLSession.csrfToken?.()||''):'';
+  const captureView=()=>({overlay,businessId,documentId:selected,epoch:viewEpoch,session:sessionStamp()});
+  const viewCurrent=view=>Boolean(view&&view.overlay===overlay&&view.businessId===businessId&&
+    view.documentId===selected&&view.epoch===viewEpoch&&view.session&&view.session===sessionStamp()&&
+    document.body?.dataset?.businessFinanceRole==='merchant');
+  function clearReceiving(){receivingGeneration+=1;receivingMount?.destroy();receivingMount=null}
+  function blockReview(blocked){$('#riReview')?.querySelectorAll('input,select,button').forEach(node=>{node.disabled=blocked})}
   async function api(path,options={}){
     const r=await fetch(path,{credentials:'same-origin',...options});
     const body=await r.json().catch(()=>({}));
@@ -32,7 +40,7 @@
       '@media(max-width:600px){.riPanel{height:100dvh;border-radius:0}.riGrid{grid-template-columns:1fr 1fr}}';
     document.head.appendChild(sheet);
   }
-  function close(){overlay?.remove();overlay=null;businessId=null;selected=null;draft=null;inventory=[];key=null}
+  function close(){viewEpoch+=1;clearReceiving();overlay?.remove();overlay=null;businessId=null;selected=null;draft=null;inventory=[];key=null}
   function mount(){
     const h=$('#viewStock h1',document),existing=$('#receiptIntelligenceButton',document);
     if(document.body?.dataset?.businessFinanceRole!=='merchant'||!h){existing?.remove();if(overlay)close();return}
@@ -50,19 +58,22 @@
   }
   async function open(){
     if(overlay)return;
+    const opening=++viewEpoch,owner=sessionStamp();
+    if(!owner)throw new Error('Sign in to your Merchant account first.');
     const context=await api('/api/accounting/workspaces');
+    if(opening!==viewEpoch||owner!==sessionStamp())return;
     if(context.role!=='merchant'||!Number(context.active_business_id))throw new Error('Choose a Merchant business first');
-    businessId=Number(context.active_business_id);shell();const instance=overlay;
+    businessId=Number(context.active_business_id);shell();const view=captureView();
     try{
       const [receipts,stocks,config]=await Promise.all([
         api(BASE+'/purchase-documents?business_id='+businessId),
         api(ROOT+'/inventory?business_id='+businessId),
         api(ROOT+'/config?business_id='+businessId)
       ]);
-      if(instance!==overlay)return;
+      if(!viewCurrent(view))return;
       inventory=stocks.inventory||[];providerReady=Boolean(config.provider_available);
       showReceipts(receipts.documents||[]);
-    }catch(e){message(e.message,true);$('#riContent').textContent='Save an original receipt in Purchase receipts before using this assistant.'}
+    }catch(e){if(viewCurrent(view)){message(e.message,true);$('#riContent').textContent='Save an original receipt in Purchase receipts before using this assistant.'}}
   }
   function showReceipts(rows){
     $('#riContent').innerHTML='<section class="riCard"><h3>Select an archived purchase receipt</h3><p>Use the existing Receipt Vault to photograph or upload the original. Select it here to read or transcribe the product lines.</p>'+
@@ -72,15 +83,15 @@
   }
   function url(path){return BASE+'/purchase-documents/'+Number(selected)+'/intelligence'+path}
   async function choose(id){
-    selected=id;draft=null;key=null;const instance=overlay,bid=businessId;
+    clearReceiving();viewEpoch+=1;selected=id;draft=null;key=null;const view=captureView(),bid=businessId;
     const duplicates=await api(url('/duplicates?business_id='+bid)).catch(()=>null);
-    if(instance!==overlay||bid!==businessId)return;
+    if(!viewCurrent(view))return;
     if(duplicates?.possible_duplicates?.length)message('Possible duplicate receipt found in this business. Verify original document before receiving any goods.',true);
     try{
       const data=await api(url('?business_id='+bid));
-      if(instance!==overlay||bid!==businessId)return;
+      if(!viewCurrent(view))return;
       draft=data.draft;showReview();
-    }catch(e){if(instance===overlay)showStart()}
+    }catch(e){if(viewCurrent(view))showStart()}
   }
   function showStart(){
     $('#riContent').innerHTML='<section class="riCard"><h3>Receipt #'+Number(selected)+'</h3>'+
@@ -101,7 +112,7 @@
     lines.append(node);
   }
   async function manual(event){
-    event.preventDefault();const form=event.currentTarget,instance=overlay,bid=businessId;
+    event.preventDefault();const form=event.currentTarget,view=captureView(),bid=businessId;
     const extraction={
       vendor_name:form.elements.namedItem('vendor')?.value||'',
       issue_date:form.elements.namedItem('issued')?.value||'',
@@ -116,26 +127,27 @@
     try{
       const x=await api(url('/manual'),{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({business_id:bid,extraction})});
-      if(instance!==overlay||bid!==businessId)return;
+      if(!viewCurrent(view))return;
       draft=x.draft;showReview();message('Editable draft saved. Confirm what was physically received.');
-    }catch(e){if(instance===overlay)message(e.message,true)}
+    }catch(e){if(viewCurrent(view))message(e.message,true)}
   }
   async function analyze(){
     if(!$('#riConsent')?.checked){message('Explicit image processing consent required',true);return}
-    const instance=overlay,bid=businessId,btn=$('#riAnalyze');btn.disabled=true;message('Reading receipt photo…');
+    const view=captureView(),bid=businessId,btn=$('#riAnalyze');btn.disabled=true;message('Reading receipt photo…');
     try{
       const x=await api(url('/analyze'),{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({business_id:bid,allow_external_processing:true})});
-      if(instance!==overlay||bid!==businessId)return;
+      if(!viewCurrent(view))return;
       if(x.draft.status==='processing'){message('Already being analyzed. Reopen the receipt to check.');return}
       draft=x.draft;showReview();message('AI draft created. Stock has not changed.');
-    }catch(e){if(instance===overlay)message(e.message,true)}finally{btn.disabled=false}
+    }catch(e){if(viewCurrent(view))message(e.message,true)}finally{if(viewCurrent(view))btn.disabled=false}
   }
   function optionList(value){
     return '<option value="">Choose Inventory product</option>'+
       inventory.map(x=>'<option value="'+Number(x.id)+'"'+(Number(value)===Number(x.id)?' selected':'')+'>'+esc(x.item)+' · '+esc(x.unit)+'</option>').join('');
   }
   function showReview(){
+    clearReceiving();
     const extraction=draft?.extraction;
     if(!extraction?.lines){message('Draft is being processed. Reopen later.');return}
     const recon=extraction.reconciliation||{};
@@ -143,24 +155,31 @@
       '<p><a href="'+BASE+'/purchase-documents/'+Number(selected)+'/file?business_id='+encodeURIComponent(businessId)+'" target="_blank" rel="noopener noreferrer">Open scanned original for comparison</a></p>'+
       '<div class="riNote">Printed total: '+esc(peso(extraction.document_total))+' · Calculated: '+esc(peso(recon.predicted_total))+' · '+esc(recon.status||'unverified')+'</div>'+
       '<form id="riReview" class="riForm">'+extraction.lines.map((line,i)=>{
-        const candidate=extraction.matches?.[i]?.suggested_inventory_id;
+        const saved=draft.review?.actions?.find(action=>Number(action.line_index)===i);
+        const candidate=saved?.inventory_id??extraction.matches?.[i]?.suggested_inventory_id;
         return '<div class="riRow" data-review-line="'+i+'"><strong>'+esc(line.description||'Unknown product')+'</strong>'+
           '<small>Printed: '+esc(line.raw_text)+' · Qty: '+esc(line.quantity??'?')+' '+esc(line.unit||'?')+' · '+esc(peso(line.line_total))+'</small>'+
           '<span class="riFlags">'+esc((line.flags||[]).join(' · '))+'</span>'+
-          '<div class="riGrid"><label>Action<select data-action><option value="follow_up">Needs review</option><option value="receive">Physically received</option><option value="non_stock_expense">Non-stock expense</option><option value="exclude">Exclude</option></select></label>'+
-          '<label>Inventory product<select data-product>'+optionList(candidate)+'</select></label><label>Received quantity<input data-physical type="number" step="any" min="0" value="'+esc(line.quantity??'')+'"></label></div>'+
+          '<div class="riGrid"><label>Action<select data-action>'+[['follow_up','Needs review'],['receive','Physically received'],['non_stock_expense','Non-stock expense'],['exclude','Exclude']].map(([value,label])=>'<option value="'+value+'"'+((saved?.action||'follow_up')===value?' selected':'')+'>'+label+'</option>').join('')+'</select></label>'+
+          '<label>Inventory product<select data-product>'+optionList(candidate)+'</select></label><label>Received quantity<input data-physical type="number" step="any" min="0" value="'+esc(saved?.received_quantity??line.quantity??'')+'"></label></div>'+
           '<div class="riGrid"><label>Verified unit<select data-verified-unit>'+
-          ['','unit','kg','g','L','ml'].map(u=>'<option value="'+u+'"'+(line.unit?.toLowerCase()===u.toLowerCase()?' selected':'')+'>'+esc(u||'Choose unit')+'</option>').join('')+
-          '</select></label><label>Confirmed line cost PHP<input data-confirmed-cost inputmode="decimal" value="'+esc(line.line_total??'')+'"></label><label>Note<input data-note></label></div></div>';
+          ['','unit','kg','g','L','ml'].map(u=>'<option value="'+u+'"'+(String(saved?.received_unit??line.unit??'').toLowerCase()===u.toLowerCase()?' selected':'')+'>'+esc(u||'Choose unit')+'</option>').join('')+
+          '</select></label><label>Confirmed line cost PHP<input data-confirmed-cost inputmode="decimal" value="'+esc(saved?.line_total??line.line_total??'')+'"></label><label>Note<input data-note value="'+esc(saved?.reason||'')+'"></label></div></div>';
       }).join('')+'<div class="riNote">Saving this review does NOT add Inventory, create an expense, or register payment. Separate physical receiving remains required.</div>'+
       '<button class="riBtn" type="submit">Save reviewed plan (stock unchanged)</button></form></section>'+
       '<section id="riPreflight" class="riCard" hidden></section>';
     $('#riReview').onsubmit=review;
+    $('#riReview').oninput=()=>{
+      key=null;clearReceiving();
+      const box=$('#riPreflight');if(box){box.hidden=false;box.textContent='Save the changed review before confirming received stock.'}
+    };
     if(draft.status==='reviewed')loadReceivingReadiness().catch(()=>{});
   }
 
   async function loadReceivingReadiness(){
-    const panel=overlay,bid=businessId,receiptId=selected;
+    clearReceiving();
+    const view=captureView(),generation=receivingGeneration,panel=overlay,bid=businessId,receiptId=selected;
+    const current=()=>viewCurrent(view)&&generation===receivingGeneration;
     if(!panel||!bid||!receiptId)return;
     const box=$('#riPreflight');
     if(!box)return;
@@ -169,7 +188,7 @@
     try{
       const response=await api(BASE+'/purchase-documents/'+Number(receiptId)+
         '/intelligence/receiving-readiness?business_id='+encodeURIComponent(bid));
-      if(panel!==overlay||bid!==businessId||receiptId!==selected)return;
+      if(!current())return;
       const p=response.preflight||{},issues=Array.isArray(p.issues)?p.issues:[],warnings=Array.isArray(p.warnings)?p.warnings:[];
       const formatFlags=arr=>arr.length?'<ul>'+arr.map(code=>'<li>'+esc(String(code).replaceAll('_',' ').toLowerCase())+'</li>').join('')+'</ul>':'<p>None identified.</p>';
       const groups=(p.grouped_inventory_candidates||[]).map(group=>
@@ -177,17 +196,23 @@
         esc(group.base_unit||'')+' · Confirmed line value '+esc(peso(group.confirmed_line_cost))+'</li>'
       ).join('');
       box.innerHTML='<h3>Physical receiving preflight</h3>'+
-        '<p class="riNote">State: '+esc(String(p.status||'unknown').replaceAll('_',' '))+
+        '<p class="riNote">State: '+esc(p.status==='ready_for_future_controlled_receiving'?'ready for physical confirmation':String(p.status||'unknown').replaceAll('_',' '))+
         ' · Original total: '+esc(peso(p.receipt_total))+
         ' · Confirmed stock lines: '+esc(peso(p.received_line_cost))+'</p>'+
-        '<p><strong>Products prepared for future receiving</strong></p><ul>'+(groups||'<li>No reviewed stock lines</li>')+'</ul>'+
+        '<p><strong>Products in the saved review</strong></p><ul>'+(groups||'<li>No reviewed stock lines</li>')+'</ul>'+
         '<p><strong>Items to resolve</strong></p>'+formatFlags(issues)+
         (warnings.length?'<p><strong>Cost/quantity notes</strong></p>'+formatFlags(warnings):'')+
-        '<p class="riNote">Stock posting is disabled. No Inventory quantity, transaction or payment has been changed. A separate authorized, atomic receiving operation is still required.</p>'+
+        '<p class="riNote">This review has not changed stock or recorded a payment. Use the separate physical receipt confirmation below when the goods have arrived.</p>'+
         '<button id="riPreflightRefresh" class="riBtn secondary" type="button">Refresh preflight</button>';
       $('#riPreflightRefresh').onclick=loadReceivingReadiness;
+      const receiving=await import('/receipt-receiving-ui.js');
+      if(!current())return;
+      const mounted=await receiving.mountReceiptReceiving({container:box,
+        context:{businessId:bid,documentId:receiptId,draftId:Number(draft.id),version:Number(draft.version),session:view.session},
+        isCurrent:current,currentSession:sessionStamp,onBlocked:blocked=>{if(current())blockReview(blocked)}});
+      if(!current())mounted.destroy();else receivingMount=mounted;
     }catch(error){
-      if(panel!==overlay||bid!==businessId||receiptId!==selected)return;
+      if(!current())return;
       box.innerHTML='<h3>Receiving preflight unavailable</h3><p>'+esc(error.message||'Please refresh the reviewed receipt.')+'</p>'+
         '<button id="riPreflightRetry" class="riBtn secondary" type="button">Retry preflight</button>';
       $('#riPreflightRetry').onclick=loadReceivingReadiness;
@@ -195,23 +220,22 @@
   }
 
   async function review(e){
-    e.preventDefault();const instance=overlay,bid=businessId,submit=$('#riReview button[type=submit]');
+    e.preventDefault();const view=captureView(),bid=businessId;
     const decisions=[...overlay.querySelectorAll('[data-review-line]')].map(n=>({
       line_index:Number(n.dataset.reviewLine),action:$('[data-action]',n).value,
       inventory_id:Number($('[data-product]',n).value)||null,
       received_quantity:$('[data-physical]',n).value,received_unit:$('[data-verified-unit]',n).value,
       confirmed_total_cost:$('[data-confirmed-cost]',n).value,reason:$('[data-note]',n).value
     }));
-    if(!key)key=ref();submit.disabled=true;
+    if(!key)key=ref();clearReceiving();blockReview(true);
     try{
-      const saved=await api(url('/review'),{method:'POST',headers:{'Content-Type':'application/json'},
+      await api(url('/review'),{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({business_id:bid,draft_id:draft.id,expected_version:draft.version,client_request_key:key,decisions})});
-      if(instance===overlay&&bid===businessId){
-        draft={...draft,status:'reviewed',review:saved.review,version:Number(draft.version)+1};
-        message('Review securely saved. Stock unchanged. Checking receiving readiness…');
-        await loadReceivingReadiness();
-      }
-    }catch(e){if(instance===overlay){message(e.message,true);submit.disabled=false}}
+      if(!viewCurrent(view))return;
+      const saved=await api(url('?business_id='+bid));
+      if(!viewCurrent(view))return;
+      draft=saved.draft;showReview();message('Review securely saved. Stock unchanged. Checking receiving readiness…');
+    }catch(e){if(viewCurrent(view)){message(e.message,true);blockReview(false)}}
   }
 
   // Read-only purchase evidence belongs to the existing blind-count Review phase.
@@ -308,6 +332,7 @@
 
   document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(countEvidenceOverlay)closeCountEvidence();else if(overlay)close()}});
   document.addEventListener('abl:profile-state',()=>{close();closeCountEvidence();queueMicrotask(()=>{mount();mountCountEvidence()})});
+  document.addEventListener('abl:auth-expired',()=>{close();closeCountEvidence()});
   document.addEventListener('abl:business-workspace-changed',()=>{close();closeCountEvidence();queueMicrotask(()=>{mount();mountCountEvidence()})});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{mount();mountCountEvidence()},{once:true});else{mount();mountCountEvidence()}
   if(document.body)new MutationObserver(()=>{mount();mountCountEvidence()}).observe(document.body,{attributes:true,attributeFilter:['data-business-finance-role']});
