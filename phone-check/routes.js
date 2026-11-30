@@ -10,6 +10,9 @@ export const expires = Date.parse('2026-12-08T00:00:00Z');
 const root = fileURLToPath(new URL('.',import.meta.url));
 const api = '/api/owner-phone-check';
 const runPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const screenOutcomes = new Set(['match','empty','unavailable','workspace','viewport','today','entry','history','layout','changed']);
+const screenFields = new Set(['todayCompletedSales','todayMoneyReceived','todaySalesSources','quickSaleButton','recentItem','recentAmount']);
+const layoutReasons = new Set(['clipped','overflow','covered']);
 const validRun = value => typeof value==='string'&&runPattern.test(value);
 const fail = (status,message) => Object.assign(new Error(message),{status});
 
@@ -81,9 +84,25 @@ export function registerPhoneCheck(app,{pool,identity,json,clock=Date.now}){
       res.status(error.status===401?401:503).send('Sesiunea nu a putut fi verificată.');
     }
   }
-  app.get('/verificare-telefon',owner,(_req,res)=>res.sendFile('phone.html',{root,cacheControl:false}));
+  app.get('/verificare-telefon',owner,(_req,res)=>{
+    res.set('Content-Security-Policy',res.get('Content-Security-Policy')+"; frame-src 'self'");
+    res.sendFile('phone.html',{root,cacheControl:false});
+  });
+  // Only this owner's embedded view opts into same-origin framing. The ordinary
+  // gateway still renders the root through its normal middleware and feature flags.
+  app.get('/',(req,res,next)=>req.query.owner_merchant_screen==='1'?owner(req,res,next):next('route'),
+    (req,res,next)=>{
+      if(req.get('sec-fetch-dest')!=='iframe')return res.sendStatus(403);
+      res.set('Content-Security-Policy',"frame-ancestors 'self'; form-action 'none'; base-uri 'self'; object-src 'none'");
+      res.set('Permissions-Policy','microphone=(), camera=(), geolocation=()');
+      const reportPolicy=res.get('Content-Security-Policy-Report-Only');
+      if(reportPolicy)res.set('Content-Security-Policy-Report-Only',reportPolicy.replace("frame-ancestors 'none'","frame-ancestors 'self'"));
+      next('route');
+    });
   app.use(api,owner);
   app.get(api+'/client.js',(_req,res)=>res.sendFile('client.js',{root,cacheControl:false}));
+  app.get(api+'/screens.js',(_req,res)=>res.sendFile('screens.js',{root,cacheControl:false}));
+  app.get(api+'/screens.css',(_req,res)=>res.sendFile('screens.css',{root,cacheControl:false}));
   const read=(fn)=>async(req,res)=>{
     const run=req.query.run;
     if(!validRun(run))return res.status(400).json({error:'run'});
@@ -121,7 +140,19 @@ export function registerPhoneCheck(app,{pool,identity,json,clock=Date.now}){
   // Operational evidence contains only fixed status codes, never speech or financial details.
   const outcomes=new Set(['unsupported','permission_denied','no_speech','recognition_error','unrecognized','no_product','guided_only','assistant_unavailable','assistant_corrected','assistant_unresolved','draft_error']);
   app.post(api+'/result',json({limit:'1kb'}),(req,res)=>{
-    if(!validRun(req.body?.run)||!outcomes.has(req.body?.outcome))return res.sendStatus(400);
+    if(!validRun(req.body?.run))return res.sendStatus(400);
+    if(req.body.stage==='merchant_screens'){
+      const {outcome,width,height,platformAndroid,touch,field,reason}=req.body;
+      const validSize=n=>Number.isInteger(n)&&n>=0&&n<=8192;
+      if(!screenOutcomes.has(outcome)||!validSize(width)||!validSize(height)||
+          (field!==undefined&&!screenFields.has(field))||(reason!==undefined&&!layoutReasons.has(reason))||
+          typeof platformAndroid!=='boolean'||typeof touch!=='boolean'||
+          (outcome==='match'&&(width!==390||height!==844)))return res.sendStatus(400);
+      console.info('owner_phone_screens_932',JSON.stringify({run:req.body.run,outcome,width,height,platformAndroid,touch,field,reason,
+        revision:publicDeploymentEvidence().revision}));
+      return res.sendStatus(204);
+    }
+    if(!outcomes.has(req.body?.outcome))return res.sendStatus(400);
     report(req,req.body.run,'device',req.body.outcome);res.sendStatus(204);
   });
 }
