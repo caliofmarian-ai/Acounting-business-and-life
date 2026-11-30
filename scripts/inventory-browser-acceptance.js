@@ -114,12 +114,24 @@ try{
     assert.equal(await page.locator('#stockList').isVisible(),true,'Cached Inventory stays readable');
     assert.equal(await page.locator('#stockForm').isVisible(),false);
     await fit('offline');
-    // Menu mode has no unrelated Load/Retry button; each instrument is the action.
-    assert.equal(await status.getByRole('button').count(),0);
-    await page.getByRole('button',{name:'Test ready',exact:true}).click();
+    const retry=status.getByRole('button',{name:'Retry this tool',exact:true});
+    assert.equal(await retry.count(),1,'An open offline tool must offer a retry');
+    assert.equal(await retry.isEnabled(),true);
+    await retry.click();
+    assert.equal(await page.evaluate(()=>window.stockLoadCalls.at(-1)),'inventory');
     assert.equal(await input.isEnabled(),true);
     assert.equal(await picker.isEnabled(),false,'Retry cannot clear an independent disabled state');
     checks.push(viewport.width+'px retry preserves individual widget restrictions');
+
+    await page.locator('#stockTool-locations > summary').click();
+    await page.getByRole('button',{name:'Test cached',exact:true}).click();
+    assert.equal(await page.locator('#inventoryLocationName').isEnabled(),false);
+    await retry.click();
+    assert.equal(await page.evaluate(()=>window.stockLoadCalls.at(-1)),'locations');
+    assert.equal(await page.locator('#stockTool-locations').getAttribute('open'),'');
+    assert.equal(await page.locator('#inventoryLocationName').isEnabled(),true);
+    checks.push(viewport.width+'px cached Storage retries in the same open tool');
+    await page.locator('#stockTool-inventory > summary').click();
 
     await page.getByRole('button',{name:'Test error',exact:true}).click();
     assert.equal(await status.getAttribute('role'),'alert');

@@ -727,3 +727,34 @@ test('prepared-removal same-business success keeps one idempotency key and refre
   assert.equal(h.context.productRefreshes,1);
   assert.equal(h.context.removalRefreshes,1);
 });
+
+test('offline Storage offers repeatable read-only recovery scoped to its open tool and business',async()=>{
+  const h=harness(),deck=new h.Element('div','stockToolDeck'),panel=new h.Element('details','stockTool-locations');
+  deck.className='stockToolDeck';panel.className='stockTool';deck.appendChild(panel);h.view.appendChild(deck);
+  const retry=()=>h.node('inventoryReadStatus').querySelector('button');
+  const opened=h.context.openStockTool('locations');
+  await h.respond(0,inventoryRows(1));await opened;
+  const offline=h.context.openStockTool('locations',{force:true});
+  await h.reject(1);await offline;
+  const first=retry();
+  assert.equal(first?.textContent,'Retry this tool');
+  assert.equal(h.mutationsDisabled(),true);
+  assert.equal(h.node('inventoryReadContent').contains(first),false);
+  const disconnected=first.onclick();
+  first.onclick();
+  assert.equal(h.requests.length,3,'second tap cannot start another read');
+  await h.reject(2);await disconnected;
+  assert.equal(h.mutationsDisabled(),true);
+  const recovery=retry().onclick();
+  await h.respond(3,inventoryRows(1));await recovery;
+  assert.equal(h.mutationsDisabled(),false);
+  assert.equal(h.nested.filter(call=>call.name==='locations').length,2);
+  assert.ok(h.requests.every(request=>request.path==='/api/inventory'&&(!request.options.method||request.options.method==='GET')));
+  const again=h.context.openStockTool('locations',{force:true});
+  await h.reject(4);await again;
+  const stale=retry();
+  h.switchBusiness(2);
+  stale.onclick();
+  assert.equal(h.requests.length,5,'previous business cannot reopen Storage');
+  assert.equal(h.mutationsDisabled(),true);
+});
