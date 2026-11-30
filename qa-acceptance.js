@@ -1,3 +1,5 @@
+import {MERCHANT_TEAM_TERMINAL_863_WAVE,runMerchantTeamTerminal863Acceptance} from './qa-merchant-team-terminal-863.js';
+import {ACCOUNT_ACCESS_TRIAGE_905_WAVE,runAccountAccessTriage905Acceptance} from './qa-account-access-triage-905.js';
 import {INVENTORY_ORIGIN_841_WAVE,runInventoryOrigin841Acceptance} from './qa-inventory-origin-841.js';
 import {PREPARED_REMOVAL_877_WAVE,runPreparedRemoval877Acceptance} from './qa-prepared-removal-877.js';
 import {PURCHASE_DOCUMENTS_856_WAVE,runPurchaseDocuments856Acceptance} from './qa-purchase-documents-856.js';
@@ -93,6 +95,8 @@ ACCEPTANCE_WAVES.add(INVENTORY_ORIGIN_841_WAVE);
 ACCEPTANCE_WAVES.add(PREPARED_REMOVAL_877_WAVE);
 ACCEPTANCE_WAVES.add(PURCHASE_DOCUMENTS_856_WAVE);
 ACCEPTANCE_WAVES.add(CUSTOMER_SALES_DOCUMENTS_857_WAVE);
+ACCEPTANCE_WAVES.add(MERCHANT_TEAM_TERMINAL_863_WAVE);
+ACCEPTANCE_WAVES.add(ACCOUNT_ACCESS_TRIAGE_905_WAVE);
 ACCEPTANCE_WAVES.add(PRICE_COMPARISON_16_WAVE);
 ACCEPTANCE_WAVES.add(PURCHASE_INTENT_881_WAVE);
 ACCEPTANCE_WAVES.add(RECEIPT_VARIANCE_860_WAVE);
@@ -6435,10 +6439,15 @@ export async function runQaAcceptanceIfRequested({pool,port,env=process.env}){
   const base='http://127.0.0.1:'+Number(port);
   let finalResult;
   try{
-    const result=config.wave===CUSTOMER_SALES_DOCUMENTS_857_WAVE
+    const result=config.wave===MERCHANT_TEAM_TERMINAL_863_WAVE
+       ?await runMerchantTeamTerminal863Acceptance({pool,base,env,aliases:{merchant:MERCHANT_ALIAS}})
+       :config.wave===CUSTOMER_SALES_DOCUMENTS_857_WAVE
        ?await runCustomerSalesDocuments857Acceptance({pool,base,secret:config.secret,env,
          aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
          helpers:{qaAccountSession,ensureActiveRole}})
+       :config.wave===ACCOUNT_ACCESS_TRIAGE_905_WAVE
+       ?await runAccountAccessTriage905Acceptance({pool,base,secret:config.secret,env,
+         aliases:{customer:CUSTOMER_ALIAS},helpers:{qaAccountSession}})
        :config.wave===PURCHASE_INTENT_881_WAVE
        ?await runPurchaseIntent881Acceptance({pool,base,secret:config.secret,
          aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
@@ -6655,3 +6664,4 @@ export {MERCHANT_COUNTER_ORDERS_V1_WAVE};
 export {RECEIPT_VARIANCE_860_WAVE};
 export {RECEIPT_INTELLIGENCE_860_WAVE};
 export {CUSTOMER_SALES_DOCUMENTS_857_WAVE};
+export {ACCOUNT_ACCESS_TRIAGE_905_WAVE};
