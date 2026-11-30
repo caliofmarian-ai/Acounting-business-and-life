@@ -18,6 +18,7 @@ import {ensureMerchantTeamOrderAttributionSchema} from './merchant-team-order-at
 import {ensureMerchantTeamOrderConfirmationSchema,installMerchantTeamOrderConfirmation} from './merchant-team-order-confirm.js';
 import {applyVoiceOrderTurn,voiceDraftForQuote} from './merchant-voice-order-core.js';
 import {interpretVoiceOrderText} from './merchant-voice-order-provider.js';
+import {ensureOwnedVoiceSchema} from './merchant-owned-voice.js';
 import {installLiveOrderRoutes,liveOrderCreationOptions} from './merchant-live-order-call.js';
 import {assertVoiceQuoteMatchesSnapshots,authoritativeVoiceOrderQuote} from './merchant-voice-order-quote.js';
 import {ensureMerchantTeamSchema} from './merchant-team-operators.js';
@@ -266,6 +267,7 @@ async function initDb() {
   `);
   await ensureOrderStockReservationSchema(pool);
   await ensureMerchantCounterOrderIntentSchema(pool);
+  await ensureOwnedVoiceSchema(pool);
   if(process.env.ORDER_VOICE_UI_ENABLED==='1'||(process.env.MERCHANT_TEAM_TERMINAL_ENABLED==='1'&&process.env.ORDER_VOICE_AI_ENABLED==='1'))await ensureVoiceOrderUsageSchema(pool);
   if(process.env.ORDER_VOICE_CREATE_ENABLED==='1')await ensureVoiceOrderSubmissionSchema(pool);
   if(process.env.MERCHANT_TEAM_ENABLED==='1')await ensureMerchantTeamSchema(pool);

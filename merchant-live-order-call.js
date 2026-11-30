@@ -1,3 +1,5 @@
+import {ownedVoiceStore} from './merchant-owned-voice.js';
+import {bridgeOwnedVoice} from './merchant-owned-voice-bridge.js';
 import {randomBytes} from 'node:crypto';
 import WebSocket, {WebSocketServer} from 'ws';
 import {applyVoiceOrderTurn, voiceDraftForQuote, voiceOrderVariantLabel, voiceOrderLineKey} from './merchant-voice-order-core.js';
@@ -75,7 +77,7 @@ export async function reserveLivePilot(db, pilot) {
   };
 }
 
-export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusiness, snapshotsForBusiness, secret, body, env = process.env}) {
+export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusiness, snapshotsForBusiness, secret, body, env = process.env, owned=ownedVoiceStore(db,env)}) {
   async function context(req, id) {
     if (!Number.isSafeInteger(id) || id < 1) throw fail(400, 'Choose a Merchant business.');
     const {me, business} = await requireMerchant(req, id);
@@ -83,12 +85,26 @@ export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusi
     const accountId = Number(me.account.id);
     return {accountId, businessId: id, sessionId: safeSessionId(req, accountId, id, secret)};
   }
+  app.post(path+'/connection',body,async(req,res)=>{
+    res.set('Cache-Control','private, no-store');
+    try{
+      const ctx=await context(req,Number(req.body?.business_id));
+      const expected=req.body.connection_id;
+      if(expected!=null && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(expected))throw fail(400,'Invalid connection.');
+      if(req.body.action==='disconnect' && expected){
+        await owned.disconnect(ctx,expected);return res.json({connection:null});
+      }
+      if(req.body.action!=='connect')throw fail(400,'Select a connection action.');
+      const connection=await owned.connect(ctx,req.body.agent_id,req.body.credential,expected);
+      res.json({connection});
+    }catch(e){res.status(e.status||503).json({error:e.forMerchant?e.message:'Agent connection unavailable.'});}
+  });
   app.get(path, async (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     try {
       const id = Number(req.query.business_id);
-      await context(req, id);
-      res.json({enabled: Boolean(livePilot(env, id))});
+      const ctx=await context(req,id);
+      res.json({eligible:true,enabled:Boolean(livePilot(env,id)),owned_available:owned.available,connection:owned.available?await owned.summary(ctx):null});
     } catch (e) { res.status(e.status || 503).json({error: 'Live call unavailable.'}); }
   });
   app.post(path, body, async (req, res) => {
@@ -96,8 +112,17 @@ export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusi
     try {
       const id = Number(req.body?.business_id);
       const ctx = await context(req, id);
-      const pilot = livePilot(env, id);
-      if (!pilot) throw fail(403, 'Live ordering is unavailable for this business.');
+      const provider=req.body.provider??'platform';
+      if(!['platform','elevenlabs'].includes(provider))throw fail(400,'Select a supported provider.');
+      const external=provider==='elevenlabs';
+      const pilot=external?null:livePilot(env,id);
+      const connectionId=req.body.connection_id;
+      async function validateSource(){
+        if(external){
+          if(!owned.available || !connectionId || (await owned.summary(ctx))?.connection_id!==connectionId)throw fail(409,'Reconnect your own agent.');
+        }else if(!pilot||livePilot(env,id)!==pilot)throw fail(403,'Platform calling is unavailable.');
+      }
+      await validateSource();
       if (req.body.consent !== true) throw fail(400, 'Microphone consent is required.');
       const catalog = await catalogForBusiness(id);
       const names = catalog.filter(p => p.active !== false && p.available === true).map(p => ({
@@ -110,10 +135,12 @@ export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusi
       const timer = setTimeout(() => tickets.delete(ticket), 15_000);
       timer.unref();
       tickets.set(ticket, {
-        ctx, catalog: names, key: env.OPENAI_API_KEY.trim(), preview: env.APP_ENV === 'qa', take: () => reserveLivePilot(db, pilot),
+        ctx, catalog:names, provider, preview:env.APP_ENV==='qa',
+        ...(external ? {callUrl:()=>owned.callUrl(ctx,connectionId)} : {key:env.OPENAI_API_KEY.trim(),take:()=>reserveLivePilot(db,pilot)}),
         validate: async () => {
           const fresh = await context(req, id);
-          if (fresh.sessionId !== ctx.sessionId || fresh.accountId !== ctx.accountId || livePilot(env, id) !== pilot) throw fail(403, 'Shift changed.');
+          if (fresh.sessionId !== ctx.sessionId || fresh.accountId !== ctx.accountId) throw fail(403, 'Shift changed.');
+          await validateSource();
         },
         async apply(previousDraft, turn) {
           const current = await catalogForBusiness(id);
@@ -152,13 +179,20 @@ export function attachLiveOrderSocket(server) {
         tickets.delete(ticket);
         try {
           await auth.validate();
+          if(auth.provider==='elevenlabs'){
+            const url=await auth.callUrl();
+            await auth.validate();
+            if(client.readyState!==WebSocket.OPEN)return;
+            const providerSocket=new WebSocket(url,{origin:origin.origin,handshakeTimeout:8000,maxPayload:1024*1024});
+            bridgeOwnedVoice(client,providerSocket,auth);return;
+          }
           const releaseRejectedCredential = await auth.take();
           if (client.readyState !== WebSocket.OPEN) { await releaseRejectedCredential(); return; }
           const upstream = new WebSocket('wss://api.openai.com/v1/realtime?model=gpt-realtime-mini', {
             headers: {Authorization: 'Bearer ' + auth.key}, handshakeTimeout: 8000, maxPayload: 1024 * 1024
           });
           bridgeLiveOrder(client, upstream, {...auth,releaseRejectedCredential});
-        } catch { json(client,{type:'error',message:'Call unavailable or pilot limit reached.'}); client.close(); }
+        } catch { json(client,{type:'error',message:auth.provider==='elevenlabs'?'Could not open your ElevenLabs agent. Check your connection.':'Platform call unavailable.'}); client.close(); }
       });
     });
   });
