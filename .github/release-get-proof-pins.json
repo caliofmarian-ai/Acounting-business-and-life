@@ -2,7 +2,7 @@
   "targets": [
     {
       "target": "production",
-      "revision": "3a88ffb1b5b861961c6e749d82c09c16d294821c"
+      "revision": "96063d94d1a9cbebbdb6f697cde7c878b1793bdf"
     },
     {
       "target": "preview",
