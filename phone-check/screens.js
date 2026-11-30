@@ -42,22 +42,39 @@
     return Boolean(node && node.getClientRects().length && node.getBoundingClientRect().width > 0 &&
       node.ownerDocument.defaultView.getComputedStyle(node).visibility === 'visible');
   }
-  async function inspect(node, signal, code = 'layout') {
-    requireCheck(shown(node), code);
-    node.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
-    await pause(100);
-    signal.throwIfAborted();
+  function layoutProblem(node) {
     const doc = node.ownerDocument;
     const rect = node.getBoundingClientRect();
-    const reason = rect.left < -1 || rect.right > doc.documentElement.clientWidth + 1 ? 'clipped'
-      : doc.documentElement.scrollWidth > doc.documentElement.clientWidth + 1 ? 'overflow'
-      : ![...node.getClientRects()].some(box => {
-        const x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
-        return y >= 0 && y < doc.defaultView.innerHeight && node.contains(doc.elementFromPoint(x, y));
-      }) ? 'covered' : null;
-    if (reason) throw Object.assign(new Error(code), {reason, field: node.id ||
-      (node.matches('[data-today-action]') ? 'quickSaleButton' : node.matches('strong') ? 'recentItem' : 'recentAmount')});
+    const width = doc.documentElement.clientWidth;
+    if (rect.left < -1 || rect.right > width + 1) return 'clipped';
+    if (doc.documentElement.scrollWidth > width + 1) return 'overflow';
 
+    let inViewport = false;
+    for (const box of node.getClientRects()) {
+      const x = (box.left + box.right) / 2;
+      const y = (box.top + box.bottom) / 2;
+      if (y < 0 || y >= doc.defaultView.innerHeight) continue;
+      inViewport = true;
+      if (node.contains(doc.elementFromPoint(x, y))) return null;
+    }
+    return inViewport ? 'covered' : 'offscreen';
+  }
+  async function inspect(node, signal, code = 'layout') {
+    requireCheck(shown(node), code);
+    let reason;
+    // Merchant navigation can scroll to the top while the independent history read is finishing.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      signal.throwIfAborted();
+      node.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+      await pause(100);
+      signal.throwIfAborted();
+      requireCheck(node.isConnected && shown(node), 'changed');
+      reason = layoutProblem(node);
+      if (!reason) return;
+      if (reason !== 'offscreen') break;
+    }
+    throw Object.assign(new Error(code), {reason, field: node.id ||
+      (node.matches('[data-today-action]') ? 'quickSaleButton' : node.matches('strong') ? 'recentItem' : 'recentAmount')});
   }
   async function journey(frame, expected, signal) {
     const win = frame.contentWindow;
