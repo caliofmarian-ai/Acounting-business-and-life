@@ -39,9 +39,23 @@ test('the wave proves authenticated private original and review-only boundaries 
   assert.doesNotMatch(wave,/RECEIPT_AI_ENABLED/);
 });
 
-test('Receipt Intelligence UI ignores late responses after receipt or business context changes',()=>{
+test('Receipt Intelligence uses its actual view guard for receipt, business, epoch, session and profile changes',()=>{
   const ui=read('public/receipt-intelligence-ui.js');
-  assert.match(ui,/panel!==overlay\|\|bid!==businessId\|\|receiptId!==selected/);
-  assert.match(ui,/bid!==businessId/);
-  assert.match(ui,/receiptId!==selected/);
+  const start=ui.indexOf('  const sessionStamp='),end=ui.indexOf('  function clearReceiving()',start);
+  assert.ok(start>=0&&end>start);
+  for(const change of ['overlay','business','receipt','epoch','session','role','logout']){
+    let session='test-session',authenticated=true;
+    const document={body:{dataset:{businessFinanceRole:'merchant'}}};
+    const window={ABLSession:{authenticated:()=>authenticated,csrfToken:()=>session}};
+    const h=new Function('window','document',
+      'let overlay={},businessId=10,selected=20,viewEpoch=1;'+ui.slice(start,end)+
+      ';return {captureView,viewCurrent,change(kind){if(kind==="overlay")overlay={};if(kind==="business")businessId=11;if(kind==="receipt")selected=21;if(kind==="epoch")viewEpoch++}};'
+    )(window,document);
+    const captured=h.captureView();assert.equal(h.viewCurrent(captured),true);
+    if(change==='session')session='new-session';
+    else if(change==='role')document.body.dataset.businessFinanceRole='customer';
+    else if(change==='logout')authenticated=false;
+    else h.change(change);
+    assert.equal(h.viewCurrent(captured),false,change+' invalidates an earlier receipt response');
+  }
 });

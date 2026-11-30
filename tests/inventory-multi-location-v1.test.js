@@ -7,6 +7,7 @@ import {createInventoryLocationUi} from '../public/inventory-location-ui.js';
 const locations=readFileSync(new URL('../inventory-locations.js',import.meta.url),'utf8');
 const counts=readFileSync(new URL('../inventory-count-sessions.js',import.meta.url),'utf8');
 const server=readFileSync(new URL('../server-business-accounting.js',import.meta.url),'utf8');
+const purchase=readFileSync(new URL('../inventory-purchase-transaction.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 const ui=readFileSync(new URL('../public/v03.js',import.meta.url),'utf8');
 const countUi=readFileSync(new URL('../public/inventory-count-ui.js',import.meta.url),'utf8');
@@ -65,8 +66,9 @@ test('location reconciliation makes legacy and newly received stock allocatable 
   assert.match(locations,/canonical-allocated/);
   assert.match(locations,/ensureDefaultInventoryLocation/);
   assert.match(locations,/reconcileLotLocationBalance/);
-  assert.match(server,/reconcileInventoryLocationBalance\(client/);
-  assert.match(server,/reconcileLotLocationBalance\(client/);
+  assert.match(server,/writeInventoryPurchase\(client,\{\s*businessId:ctx\.business\.id,accountId:ctx\.me\.account\.id,prepared\s*\}\)/);
+  assert.match(purchase,/reconcileInventoryLocationBalance\(client/);
+  assert.match(purchase,/reconcileLotLocationBalance\(client/);
 });
 
 test('guided cycle count accepts an exact internal location scope',()=>{

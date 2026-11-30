@@ -9,6 +9,7 @@ import {
 
 const runtime=readFileSync(new URL('../inventory-identifiers.js',import.meta.url),'utf8');
 const server=readFileSync(new URL('../server-business-accounting.js',import.meta.url),'utf8');
+const purchase=readFileSync(new URL('../inventory-purchase-transaction.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 const ui=readFileSync(new URL('../public/inventory-scan-ui.js',import.meta.url),'utf8');
 const merchant=readFileSync(new URL('../public/v03.js',import.meta.url),'utf8');
@@ -68,9 +69,11 @@ test('Identifier updates stay optional for fresh ingredients',()=>{
 test('Accounting runtime initializes identifiers and exact scanned receiving',()=>{
   assert.match(server,/ensureInventoryIdentifierSchema\(pool\)/);
   assert.match(server,/registerInventoryIdentifierRoutes\(app/);
-  assert.match(server,/requestedInventoryId/);
-  assert.match(server,/SELECT \* FROM inventory WHERE business_id=\$1 AND id=\$2 FOR UPDATE/);
-  assert.match(server,/Inventory item not found/);
+  assert.match(server,/prepareInventoryPurchase\(instructions\)/);
+  assert.match(server,/writeInventoryPurchase\(client,\{\s*businessId:ctx\.business\.id,accountId:ctx\.me\.account\.id,prepared\s*\}\)/);
+  assert.match(purchase,/requestedInventoryId/);
+  assert.match(purchase,/SELECT \* FROM inventory WHERE business_id=\$1 AND id=\$2 FOR UPDATE/);
+  assert.match(purchase,/Inventory item not found/);
 });
 
 test('Merchant Inventory keeps manual search when camera scanning is unavailable',()=>{

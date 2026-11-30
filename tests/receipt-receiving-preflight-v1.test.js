@@ -100,7 +100,7 @@ test('changed review payload using the same client key has different SHA256 fing
   assert.throws(()=>receiptReviewSubmissionFingerprint({...a,draftId:0}),/Valid draft/);
 });
 
-test('API exposes only read-only readiness and keeps blind counts behind server gate',()=>{
+test('readiness remains non-writing, physical confirmation is separate and blind counts retain the server gate',()=>{
   const api=read('receipt-intelligence-routes.js');
   const core=read('receipt-receiving-preflight.js');
   const ui=read('public/receipt-intelligence-ui.js');
@@ -114,7 +114,9 @@ test('API exposes only read-only readiness and keeps blind counts behind server 
   assert.match(ui,/receiptCountEvidenceButton/);
   assert.match(ui,/countSessionReviewPane/);
   assert.match(ui,/session\.status!=='review'/);
-  assert.match(ui,/stock_posting_enabled:false|Stock posting is disabled/);
+  assert.match(ui,/Saving this review does NOT add Inventory, create an expense, or register payment/);
+  assert.match(ui,/import\('\/receipt-receiving-ui\.js'\)/);
+  assert.match(core,/can_post_stock:false,stock_posted:false,payment_recorded:false/);
   assert.doesNotMatch(api,/app\.post\('\/api\/inventory\/purchase/);
   assert.doesNotMatch(core,/INSERT INTO |UPDATE inventory SET|app\.post\(/);
   assert.doesNotMatch(ui,/fetch\(['"]\/api\/inventory\/purchase/);

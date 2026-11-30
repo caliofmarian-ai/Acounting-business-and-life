@@ -4,8 +4,7 @@ on:
     paths:
       - 'customer-sales-documents.js'
       - 'public/order-sales-documents-ui.js'
-      - 'tests/customer-sales-documents-v1.test.js'
-      - 'tests/customer-sales-documents-idempotency.test.js'
+      - 'tests/customer-sales-documents*.test.js'
       - 'tests/qa-customer-sales-documents-857.test.js'
       - 'tests/qa-credential-restoration.test.js'
       - 'qa-customer-sales-documents-857.js'
@@ -64,7 +63,7 @@ jobs:
           node --check tests/customer-sales-documents-v1.test.js
           node --check qa-customer-sales-documents-857.js
           node --check qa-acceptance.js
-          node --test tests/customer-sales-documents-v1.test.js tests/customer-sales-documents-idempotency.test.js tests/qa-customer-sales-documents-857.test.js tests/qa-credential-restoration.test.js
+          node --test tests/customer-sales-documents-v1.test.js tests/customer-sales-documents-idempotency.test.js tests/customer-sales-documents-delivery.test.js tests/customer-sales-documents-ui-delivery.test.js tests/qa-customer-sales-documents-857.test.js tests/qa-credential-restoration.test.js
           node --check scripts/customer-sales-document-snapshot-postgres-857.mjs
           node --check scripts/customer-sales-document-idempotency-postgres-857.mjs
       - name: Real isolated PostgreSQL order snapshot and concurrent payment evidence

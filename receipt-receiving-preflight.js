@@ -18,7 +18,8 @@ const issue=(issues,code)=>{if(!issues.includes(code))issues.push(code)};
 /**
  * Read-only preflight for a reviewed receipt.
  * Never modifies stock, fees, payments, lots, supplier balances or source documents.
- * A future atomic receiving adapter must recheck all values under the same database transaction.
+ * The separate atomic receiving adapter rechecks all values in one transaction;
+ * this read-only evidence response never authorizes that operation by itself.
  */
 export function buildReceiptReceivingPreflight({
   document,extraction,review,inventoryRows=[],linkedPurchaseIds=[],duplicateDocumentIds=[]
@@ -130,8 +131,8 @@ export function buildReceiptReceivingPreflight({
       base_unit:x.unit,confirmed_line_cost:money(x.confirmed_total_cost_cents),
       source_line_indices:x.line_indices
     }));
-  // Even a clean preflight never authorizes stock posting while the canonical
-  // Inventory batch-receiving transaction and the release safety gates are incomplete.
+  // A clean evidence preflight never authorizes stock posting. The separate
+  // explicit confirmation applies stricter current-authority and batch checks.
   return{
     schema_version:1,document_id:documentId,business_id:businessId,
     source:'merchant_reviewed_receipt_evidence',
@@ -148,6 +149,6 @@ export function buildReceiptReceivingPreflight({
     issues,warnings,
     status:issues.length?'needs_reconciliation':'ready_for_future_controlled_receiving',
     can_post_stock:false,stock_posted:false,payment_recorded:false,
-    release_hold:'Batch physical receiving is not active. No stock or money has changed.'
+    release_hold:'This evidence check does not receive stock. Separate explicit physical confirmation is required; no stock or money has changed.'
   };
 }

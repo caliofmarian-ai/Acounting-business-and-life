@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 const accounting=readFileSync(new URL('../server-business-accounting.js',import.meta.url),'utf8');
+const purchase=readFileSync(new URL('../inventory-purchase-transaction.js',import.meta.url),'utf8');
 const orders=readFileSync(new URL('../server-orders.js',import.meta.url),'utf8');
 const marketplace=readFileSync(new URL('../server-marketplace.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
@@ -13,9 +14,10 @@ const reservation=readFileSync(new URL('../order-stock-reservation.js',import.me
 test('Inventory purchase captures lot code and expiry and creates a traceable supply lot',()=>{
   assert.match(html,/id="stockLotCode"/);
   assert.match(html,/id="stockExpiry"/);
-  assert.match(accounting,/INSERT INTO supply_lots/);
-  assert.match(accounting,/INV-\$\{ctx\.business\.id\}-\$\{purchaseRecord\.rows\[0\]\.id\}/);
-  assert.match(accounting,/expiryAt=inventoryExpiryTimestamp/);
+  assert.match(accounting,/writeInventoryPurchase\(client,\{\s*businessId:ctx\.business\.id,accountId:ctx\.me\.account\.id,prepared\s*\}\)/);
+  assert.match(purchase,/INSERT INTO supply_lots/);
+  assert.match(purchase,/INV-\$\{businessId\}-\$\{purchaseRecord\.rows\[0\]\.id\}/);
+  assert.match(purchase,/expiryAt=inventoryExpiryTimestamp/);
   assert.match(ui,/lot_code:\$\('stockLotCode'\)\.value/);
   assert.match(ui,/expires_at:\$\('stockExpiry'\)\.value/);
 });
