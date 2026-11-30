@@ -9,6 +9,7 @@ test('Owner runtime composes canonical evidence with repository-backed release d
     runtimeHealthy:true,
     env:{APP_ENV:'production',RAILWAY_GIT_COMMIT_SHA:'abcdef1234567890'},
     dependencies:{
+      productionReleaseProof:async()=>({main_revision:'abcdef1234567890abcdef1234567890abcdef12',state:'pending',observed_at:'2026-11-30T07:00:00Z'}),
       publicDeploymentEvidence:()=>({environment:'production',revision:'abcdef123456'}),
       paymentExceptionSummary:async()=>({
         reconciliation_exceptions:0,failed_settlements:0,refund_exceptions:0,
@@ -35,7 +36,7 @@ test('Owner runtime composes canonical evidence with repository-backed release d
   assert.equal(result.model.territories[0].health,'supply_constrained');
   assert.equal(result.model.finance.operating_result,60);
   assert.equal(result.evidence_status.owner_decisions,'available');
-  assert.equal(result.evidence_status.release_quality,'available');
+  assert.equal(result.evidence_status.release_quality,'historical');
   assert.equal(result.model.release_evidence.source_issue,758);
   assert.equal(result.model.product_quality.open_p1,0);
 });
@@ -47,6 +48,7 @@ test('Owner runtime keeps unavailable domains unknown instead of zero',async()=>
     runtimeHealthy:true,
     env:{APP_ENV:'production',RAILWAY_GIT_COMMIT_SHA:'abcdef1234567890'},
     dependencies:{
+      productionReleaseProof:async()=>({main_revision:'abcdef1234567890abcdef1234567890abcdef12',state:'pending',observed_at:'2026-11-30T07:00:00Z'}),
       publicDeploymentEvidence:()=>({environment:'production',revision:'abcdef123456'}),
       paymentExceptionSummary:unavailable,
       financeKpiOverview:unavailable,

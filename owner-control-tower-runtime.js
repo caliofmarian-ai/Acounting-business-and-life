@@ -4,6 +4,7 @@ import {paymentExceptionSummary} from './payment-core.js';
 import {territoryDemandOverview} from './territory-demand-core.js';
 import {publicDeploymentEvidence} from './deployment-evidence.js';
 import {currentReleaseEvidence} from './release-evidence.js';
+import {cachedProductionReleaseProof} from './production-release-proof.js';
 
 const clean=(value,max=120)=>String(value??'').trim().slice(0,max);
 const numberOrNull=value=>{
@@ -90,12 +91,15 @@ export async function buildOwnerControlTowerRuntime(pool,{
   const demandRead=dependencies.territoryDemandOverview||territoryDemandOverview;
   const deploymentRead=dependencies.publicDeploymentEvidence||publicDeploymentEvidence;
 
-  const [payment,finance,safety,capacity,demand]=await Promise.all([
+  const deployment=deploymentRead(env)||{};
+  const proofRead=dependencies.productionReleaseProof||cachedProductionReleaseProof;
+  const [payment,finance,safety,capacity,demand,proof]=await Promise.all([
     safeRead(()=>paymentRead(pool)),
     safeRead(()=>financeRead(pool)),
     safeRead(()=>safetyRead(pool)),
     safeRead(()=>territoryRead(pool)),
-    safeRead(()=>demandRead(pool,{level:'barangay',limit:100}))
+    safeRead(()=>demandRead(pool,{level:'barangay',limit:100})),
+    deployment.environment==='production'?safeRead(()=>proofRead(env.RAILWAY_GIT_COMMIT_SHA||env.GIT_COMMIT_SHA)):null
   ]);
 
   const demandByPsgc=new Map((demand.value?.items||[]).map(item=>[
@@ -121,7 +125,8 @@ export async function buildOwnerControlTowerRuntime(pool,{
     };
   });
 
-  const deployment=deploymentRead(env)||{};
+  const publicProof=proof?.value;
+  const intended=env.RELEASE_INTENDED_SHA||publicProof?.main_revision||null;
   const releaseEvidence=currentReleaseEvidence();
   const financeValue=finance.value||{};
   const paymentValue=payment.value||{};
@@ -134,7 +139,7 @@ export async function buildOwnerControlTowerRuntime(pool,{
     production:{
       healthy:Boolean(runtimeHealthy),
       production_revision:deployment.revision||null,
-      intended_revision:env.RELEASE_INTENDED_SHA||null,
+      intended_revision:intended,
       source:'deployment_evidence',
       updated_at:observedAt
     },
@@ -176,10 +181,13 @@ export async function buildOwnerControlTowerRuntime(pool,{
     }:{currency:'PHP',source:'finance_kpi'},
     product_quality:{
       ...releaseEvidence.product_quality,
+      observed_at:releaseEvidence.observed_at,
       source:'repository_release_evidence'
     },
     release_evidence:{
       ...releaseEvidence,
+      intended_source:env.RELEASE_INTENDED_SHA?'Configured release':publicProof?.main_revision?'GitHub main':null,
+      public_proof:publicProof,
       runtime_revision:deployment.revision||null,
       source:'repository_release_evidence'
     },
@@ -195,7 +203,7 @@ export async function buildOwnerControlTowerRuntime(pool,{
       safety:safety.available?'available':'unavailable',
       territory_capacity:capacity.available?'available':'unavailable',
       territory_demand:demand.available?'available':'unavailable',
-      release_quality:'available',
+      release_quality:'historical',
       owner_decisions:'available'
     }
   };

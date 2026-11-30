@@ -197,6 +197,7 @@ function productQualitySummary(raw={}){
     parity_issues:evidenceCount(raw.parity_issues??raw.parityIssues),
     failed_acceptance_waves:evidenceCount(raw.failed_acceptance_waves??raw.failedAcceptanceWaves),
     last_functional_qa_at:isoOrNull(raw.last_functional_qa_at??raw.lastFunctionalQaAt),
+    observed_at:isoOrNull(raw.observed_at),
     source:clean(raw.source||'quality_evidence',80)||'quality_evidence'
   };
 }
@@ -217,6 +218,12 @@ function releaseEvidenceSummary(raw={}){
     summary:clean(raw.summary,1000)||'Release evidence summary unavailable.',
     observed_at:isoOrNull(raw.observed_at??raw.observedAt),
     runtime_revision:shortRevision(raw.runtime_revision??raw.runtimeRevision),
+    intended_source:clean(raw.intended_source,60)||null,
+    proof_revision:shortRevision(raw.public_proof?.checked_revision),
+    proof_state:['passed','failed','pending'].includes(raw.public_proof?.state)?raw.public_proof.state:'unknown',
+    proof_observed_at:isoOrNull(raw.public_proof?.observed_at),
+    proof_completed_at:isoOrNull(raw.public_proof?.completed_at),
+    proof_run_id:Number.isSafeInteger(raw.public_proof?.run_id)&&raw.public_proof.run_id>0?raw.public_proof.run_id:null,
     unavailable_reasons:reasons,
     source:clean(raw.source||'repository_release_evidence',80)||'repository_release_evidence'
   };
