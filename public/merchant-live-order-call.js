@@ -4,6 +4,33 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
   const button = panel.querySelector('[data-start]'), stop = panel.querySelector('[data-stop]');
   const mute = panel.querySelector('[data-mute]'), review = panel.querySelector('[data-review]');
   const status = panel.querySelector('[role=status]'), summary = panel.querySelector('[data-summary]');
+  const provider=panel.querySelector('[data-provider]'),connectionArea=panel.querySelector('[data-connection]');
+  const form=panel.querySelector('[data-connect]'),disconnect=panel.querySelector('[data-disconnect]');
+  const billing=panel.querySelector('[data-billing]'),connectionName=panel.querySelector('[data-connection-name]');
+  let connection=null,platformEnabled=false,ownedAvailable=false,saving=false;
+  const external=()=>provider?.value==='elevenlabs';
+  const callable=()=>external()?Boolean(ownedAvailable && connection):platformEnabled;
+  const refresh=()=>{
+    if(!provider)return;
+    const own=external();
+    provider.disabled=!!run||saving;
+    button.disabled=!!run||saving||!callable();
+    connectionArea.hidden=!own;
+    billing.textContent=own
+      ? 'Starting a call shares microphone audio, product names and order details with your ElevenLabs agent. ElevenLabs bills your account under your plan. Business & Life credits used: 0.'
+      : (platformEnabled?'Starting a call shares microphone audio, product names and order details with OpenAI.':'Business & Life calling is currently unavailable. You can connect your own agent or enter the order below.');
+    connectionName.textContent=connection?'Connected to '+connection.agent_name:ownedAvailable?'Connect your private ElevenLabs agent for this business.':'Agent connections are temporarily unavailable.';
+    form.hidden=!!connection||!ownedAvailable;
+    form.querySelector('button').disabled=saving;
+    disconnect.hidden=!connection;
+    disconnect.disabled=saving||!!run;
+  };
+  if(provider){
+    panel.querySelector('[data-tool]').value=JSON.stringify({type:'client',name:'set_pickup_draft',
+      description:'Propose the complete unpaid pickup order after each change. Speak the returned PHP total. Only the merchant can save the order.',
+      expects_response:true,parameters:{type:'object',required:['order_json'],properties:{order_json:{type:'string',
+        description:'Full order as JSON: {"customer_name":"Ana","items":[{"product_name":"Soup","quantity":2,"variant_name":null,"modifier_names":[]}]}. Use names from the supplied catalog.'}}}},null,2);
+  }
   let run = null, signed = null, lifetime = 0, expiry = null;
   const message = words => { status.textContent = words; };
   function clearDraft() {
@@ -25,21 +52,22 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
       if (active.socket?.readyState === WebSocket.OPEN) active.socket.send(JSON.stringify({type:'end'}));
       active.socket?.close();
     }
-    stop.hidden=true; mute.hidden=true; button.disabled=false;
+    stop.hidden=true; mute.hidden=true; button.disabled=false;refresh();
     if(words)message(words);
   }
   const visible = () => panel.isConnected && !document.hidden && current();
   async function start() {
-    if(run || !visible())return;
+    if(run || saving || !callable() || !visible())return;
     if(!canStart()){message('Start with an empty counter order, or finish the current order first.');return;}
     clearDraft();
     if(!navigator.mediaDevices?.getUserMedia || !window.AudioContext){message('This browser cannot open the microphone. Use the counter form.');return;}
     const seq=++lifetime, active={clips:new Set(),next:0,item:null,first:0,ready:false};
-    run=active;button.disabled=true;stop.hidden=false;message('Opening microphone…');
+    run=active;refresh();button.disabled=true;stop.hidden=false;message('Opening microphone…');
     const valid=()=>lifetime===seq && visible();
     try {
       // Resume audio inside the user gesture, before awaiting Android permission.
-      active.audio=new AudioContext({sampleRate:24000});
+      active.audio=new AudioContext({sampleRate:external()?16000:24000});
+      active.outputRate=24000;
       await active.audio.resume();
       if(!valid())return;
       const mic=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
@@ -48,7 +76,7 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
       mic.getAudioTracks()[0].onended=()=>{if(valid())hangup('Microphone disconnected.');};
       await active.audio.audioWorklet.addModule('/merchant-live-call-capture.js');
       if(!valid())return;
-      const data=await api(path,{method:'POST',body:JSON.stringify({business_id:businessId,consent:true})});
+      const data=await api(path,{method:'POST',body:JSON.stringify({business_id:businessId,consent:true,provider:external()?'elevenlabs':'platform',connection_id:external()?connection.connection_id:null})});
       if(!valid())return;
       if(typeof data.ticket!=='string')throw new Error();
       const url=new URL(path,location.href);url.protocol=url.protocol==='https:'?'wss:':'ws:';
@@ -59,7 +87,7 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
         try{
           if(event.data instanceof ArrayBuffer){
             const samples=new Int16Array(event.data), audio=active.audio;
-            const buf=audio.createBuffer(1,samples.length,24000), channel=buf.getChannelData(0);
+            const buf=audio.createBuffer(1,samples.length,active.outputRate), channel=buf.getChannelData(0);
             for(let i=0;i<samples.length;i++)channel[i]=samples[i]/32768;
             const clip=audio.createBufferSource();clip.buffer=buf;clip.connect(audio.destination);
             const when=Math.max(audio.currentTime,active.next);
@@ -69,6 +97,7 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
           }
           const m=JSON.parse(event.data);
           if(m.type==='ready'){
+            if(active.ready)return;active.ready=true;active.outputRate=m.outputRate||24000;
             const audio=active.audio, input=audio.createMediaStreamSource(mic);
             const capture=new AudioWorkletNode(audio,'counter-microphone');active.capture=capture;
             const silent=audio.createGain();silent.gain.value=0;input.connect(capture).connect(silent).connect(audio.destination);
@@ -118,9 +147,37 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
     const result=signed;hangup();clearDraft();apply(result);message('Review the counter form and tap Create order to confirm.');
   };
   const dispose=()=>{hangup();clearDraft();document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',dispose);observer.disconnect();};
-  const hide=()=>{if(document.hidden)dispose();};
-  const observer=new MutationObserver(()=>{if(!visible())dispose();});observer.observe(document.body,{childList:true,subtree:true});
+  const hide=()=>{if(document.hidden && run)hangup('Call ended.');};
+  const observer=new MutationObserver(()=>{if(!panel.isConnected||!current())dispose();});observer.observe(document.body,{childList:true,subtree:true});
   document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',dispose);
-  void api(path+'?business_id='+businessId).then(data=>{if(visible() && data.enabled===true)panel.hidden=false;}).catch(()=>{});
+  async function changeConnection(action){
+    if(saving||run||!visible()||!external())return;
+    saving=true;refresh();message(action==='connect'?'Checking your ElevenLabs agent…':'Disconnecting…');
+    try{
+      const payload={action,business_id:businessId,connection_id:connection?.connection_id};
+      if(action==='connect'){
+        payload.agent_id=form.elements.agent.value.trim();payload.credential=form.elements.credential.value.trim();
+        form.elements.credential.value='';
+      }
+      const result=await api(path+'/connection',{method:'POST',body:JSON.stringify(payload)});
+      if(panel.isConnected&&current()){
+        connection=result.connection;form.reset();clearDraft();
+        message(connection?'Your agent is connected.':'Your agent has been disconnected.');
+      }
+    }catch(e){if(panel.isConnected&&current())message(e.message||'Connection unavailable.');}
+    finally{saving=false;refresh();}
+  }
+  if(provider){
+    form.onsubmit=e=>{e.preventDefault();void changeConnection('connect');};
+    disconnect.onclick=()=>void changeConnection('disconnect');
+    provider.onchange=()=>{hangup();clearDraft();form.reset();message('');refresh();};
+  }
+  void api(path+'?business_id='+businessId).then(data=>{
+    if(!panel.isConnected||!current()||(!data.eligible&&!data.enabled))return;
+    platformEnabled=data.enabled===true;ownedAvailable=data.owned_available===true;connection=data.connection||null;
+    if(provider && connection)provider.value='elevenlabs';
+    refresh();if(!provider)button.disabled=!platformEnabled;
+    panel.hidden=false;
+  }).catch(()=>{});
   return dispose;
 }
