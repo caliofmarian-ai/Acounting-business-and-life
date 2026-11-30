@@ -76,3 +76,16 @@ for(const kind of ['account','session','business'])test('background '+kind+' cha
 });
 
 test('current editor accepts canonical PostgreSQL integer-string identity',async()=>{const h=await ready(),opened=await open(h,103);await answer(opened,'103','101','CURRENT_STRING_IDS');current(h,'CURRENT_STRING_IDS')});
+
+for(const replaced of ['panel','backdrop'])for(const error of [false,true])test('replaced '+replaced+' keeps independent DOM after obsolete editor '+(error?'error':'success'),async()=>{
+ const h=await ready(),old=await open(h,103),capturedPanel=panel(h),capturedBackdrop=backdrop(h);
+ const replacement=h.document.createElement('div');replacement.id=replaced==='panel'?'catalogEditorPanel':'catalogEditorBackdrop';
+ replacement.className=replaced==='panel'?'catalogEditorPanel':'catalogEditorBackdrop';
+ const marker='<button id="replacementEditorControl">CURRENT_REPLACEMENT</button>';
+ replacement.innerHTML=replaced==='panel'?marker:'<section id="catalogEditorPanel">'+marker+'</section>';
+ const original=replaced==='panel'?capturedPanel:capturedBackdrop;original.parentNode.insertBefore(replacement,original);original.remove();
+ const newPanel=panel(h),newBackdrop=backdrop(h),control=h.document.getElementById('replacementEditorControl'),handler=()=>{};control.onclick=handler;
+ const html=newPanel.innerHTML;assert.equal(newBackdrop.classList.contains('hidden'),false);assert.equal(old.call.done,false);
+ await answer(old,103,101,error?'OLD_EDITOR_FAILURE':'PRIVATE_OLD_PRODUCT',error);
+ assert.equal(panel(h),newPanel);assert.equal(backdrop(h),newBackdrop);assert.equal(newPanel.innerHTML,html,'obsolete request cannot clear or replace independently owned DOM');assert.equal(newBackdrop.classList.contains('hidden'),false);assert.equal(h.document.getElementById('replacementEditorControl'),control);assert.equal(control.onclick,handler);assert.equal(form(h),null);assert.equal(capturedPanel.querySelector('#catalogEditorForm'),null);assert.equal(h.snapshot().merchantStore.business_id,101);
+});
