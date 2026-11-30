@@ -113,15 +113,24 @@ export function renderOwnerControlTower(model,headline){
       ${metric('Operating result',money(finance.operating_result,finance.currency),'Revenue minus verified costs')}
     </div>
 
-    <h3 class="ownerSectionTitle">Release evidence</h3>
+    <h3 class="ownerSectionTitle">Current release</h3>
     <article class="ownerQualityCard" id="ownerReleaseEvidence">
-      <div class="ownerCardHead"><strong>${esc(release.status==='hold'?'Launch hold':release.status==='ready'?'Release ready':'Release review')}</strong><b>${esc(release.runtime_revision?'Revision '+release.runtime_revision:'Revision unavailable')}</b></div>
+      <strong>Serving ${esc(production.production_revision||'Unknown')} · Intended ${esc(production.intended_revision||'Unknown')}</strong>
+      <p>Serving source: application runtime · Intended source: ${esc(release.intended_source||'Unknown')}</p>
+      <p>Public release check for revision ${esc(release.proof_revision||'—')}: ${esc(release.proof_state||'unknown')}${release.proof_run_id?' · <a href="https://github.com/caliofmarian-ai/Acounting-business-and-life/actions/runs/'+release.proof_run_id+'">View check</a>':''}</p>
+      <small>Runtime observed ${esc(observedLabel(model?.generated_at))} · Repository checked ${esc(observedLabel(release.proof_observed_at))}${release.proof_completed_at?' · Check completed '+esc(observedLabel(release.proof_completed_at)):''}</small>
+    </article>
+    <h3 class="ownerSectionTitle">Recorded launch decision</h3>
+    <article class="ownerQualityCard">
+      <strong>${esc(release.status==='hold'?'Launch hold':release.status==='ready'?'Release ready':'Release review')}</strong>
       <p>${esc(release.summary||'Release evidence summary unavailable.')}</p>
       <small>${release.source_issue?'Source issue #'+esc(release.source_issue):'Source issue unavailable'} · ${esc(observedLabel(release.observed_at))}</small>
     </article>
 
-    <h3 class="ownerSectionTitle">Product quality</h3>
+    <h3 class="ownerSectionTitle">Quality at last recorded audit</h3>
     <article class="ownerQualityCard">
+      <p>Audit observed ${esc(observedLabel(quality.observed_at))} · Source issue ${release.source_issue?'#'+esc(release.source_issue):'unknown'}</p>
+      <p>Current issue and regression counts are unavailable.</p>
       <strong>P0 ${quality.open_p0??'—'} · P1 ${quality.open_p1??'—'} · Production regressions ${quality.production_regressions??'—'}</strong>
       <p>${quality.parity_issues==null?esc(release.unavailable_reasons?.parity_issues||'Parity evidence unavailable.'):('Parity issues '+esc(quality.parity_issues))}</p>
       <small>Failed acceptance waves ${quality.failed_acceptance_waves??'—'}${quality.last_functional_qa_at?' · QA '+esc(observedLabel(quality.last_functional_qa_at)):''}</small>

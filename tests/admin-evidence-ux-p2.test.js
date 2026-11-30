@@ -12,7 +12,7 @@ const towerUi=read('public/owner-control-tower.js');
 
 test('Owner Control Tower exposes source-linked Production release evidence and explicit unavailable reasons',()=>{
   assert.match(towerRuntime,/currentReleaseEvidence/);
-  assert.match(towerRuntime,/release_quality:'available'/);
+  assert.match(towerRuntime,/release_quality:'historical'/);
   assert.match(towerRuntime,/owner_decisions:'available'/);
   assert.match(towerUi,/id="ownerReleaseEvidence"/);
   assert.match(towerUi,/Production regressions/);
