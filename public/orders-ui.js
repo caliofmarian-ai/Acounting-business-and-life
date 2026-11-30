@@ -4,6 +4,104 @@ let orderMe=null,orderWorkspace=null,productsCache=[],productsLoadError='',direc
 // Request authority is kept in memory. In particular, the opaque session marker
 // must never be copied into browser storage, markup, URLs or diagnostic output.
 let ordersViewEpoch=0,ordersRenderEpoch=0,ordersRequest=null,ordersOwner=null,orderModalEpoch=0,orderModalPreviousOverflow=null,ordersMutation=null;
+
+// One retained instruction belongs to this authenticated page, not to a view.
+// Private fields and the opaque session marker never enter browser storage.
+let counterIntent=null,counterIntentView=null,counterHistoryReviewRequired=false;
+const COUNTER_INTENT_PROTOCOL='owner-counter-intent-v1';
+function sameCounterOwner(a,b){return Boolean(a&&b&&a.accountId===b.accountId&&a.session&&a.session===b.session)}
+function forgetCounterIntent(){
+  if(counterIntent){counterHistoryReviewRequired=true;counterIntent.instruction=null;counterIntent=null}
+  counterIntentView=null;
+}
+function reconcileCounterOwner(){
+  if(counterIntent&&(!orderToken()||!sameCounterOwner(counterIntent.instruction.owner,orderIdentity())))forgetCounterIntent();
+}
+function counterIntentFor(operation){
+  reconcileCounterOwner();
+  return counterIntent&&sameCounterOwner(counterIntent.instruction.owner,operation.owner)
+    &&counterIntent.instruction.businessId===operation.businessId?counterIntent:null;
+}
+function counterViewCurrent(intent){
+  const view=counterIntentView;
+  return Boolean(view&&view.intent===intent&&orderOperationCurrent(view.operation));
+}
+function counterResultId(value){
+  if(typeof value!=='number'&&(typeof value!=='string'||!(/^[1-9][0-9]*$/).test(value)))return null;
+  const id=Number(value);return Number.isSafeInteger(id)&&id>0?id:null;
+}
+function counterAckMatches(data,intent,status){
+  const proof=data?.counter_intent,instruction=intent.instruction;
+  if(!proof||proof.protocol!==COUNTER_INTENT_PROTOCOL||proof.key!==instruction.key
+    ||proof.business_id!==instruction.businessId||proof.actor_account_id!==instruction.owner.accountId
+    ||proof.status!==status||typeof proof.replayed!=='boolean'||typeof proof.request_hash!=='string'||!/^[a-f0-9]{64}$/.test(proof.request_hash))return false;
+  if(status==='rejected')return data.code==='COUNTER_INTENT_REJECTED'&&proof.order_id===null
+    &&proof.rejection_code==='COUNTER_ORDER_NOT_CREATED';
+  return Number.isSafeInteger(proof.order_id)&&proof.order_id>0&&counterResultId(data.id)===proof.order_id
+    &&counterResultId(data.business_id)===instruction.businessId;
+}
+async function requestCounterIntent(intent){
+  const response=await fetch('/api/orders/merchant/create-intent',{method:'POST',
+    headers:{'Content-Type':'application/json','Idempotency-Key':intent.instruction.key},body:intent.instruction.body});
+  let data;try{data=await response.json()}catch{throw new Error('The order acknowledgement could not be read.')}
+  if(!response.ok){const error=new Error(data?.error||'Order request could not be confirmed ('+response.status+').');
+    error.status=response.status;error.data=data;throw error}
+  return{status:response.status,data};
+}
+function restoreCounterInstruction(form,intent){
+  const instruction=intent.instruction,fields=instruction.fields;
+  form.querySelector('#counterCustomer').value=fields.customer;
+  form.querySelector('#counterPayment').value=fields.payment;
+  form.querySelector('#counterNote').value=fields.note;
+  form.querySelector('.counterProducts').innerHTML=instruction.products.map((product,index)=>counterProductRow(product,{additional:instruction.additional[index]})).join('');
+  const quantities=form.querySelectorAll('[data-counter-product]');
+  instruction.items.forEach((item,index)=>{
+    const quantity=quantities[index];if(!quantity)return;
+    quantity.value=String(item.quantity);
+    const row=quantity.closest('.counterProduct'),variant=row.querySelector('[data-counter-variant]');
+    if(variant)variant.value=item.variant_id==null?'':String(item.variant_id);
+    row.querySelectorAll('[data-counter-modifier]').forEach(option=>{
+      option.checked=item.modifier_option_ids.includes(Number(option.dataset.counterModifier));
+    });
+  });
+}
+function syncCounterIntentControls(form,operation,intent=counterIntentFor(operation),{restore=false,message=''}={}){
+  if(!orderOperationCurrent(operation))return;
+  const submit=form.querySelector('[data-counter-submit]'),review=form.querySelector('[data-counter-reviewed]'),notice=form.querySelector('#counterMessage');
+  const other=Boolean(counterIntent&&!intent),blocked=counterHistoryReviewRequired||other;
+  if(restore&&intent)restoreCounterInstruction(form,intent);
+  form.querySelectorAll('input,select,textarea,button').forEach(control=>{
+    if(control!==submit&&control!==review){
+      if(control.counterOriginalDisabled===undefined)control.counterOriginalDisabled=control.disabled;
+      control.disabled=Boolean(intent||blocked)||control.counterOriginalDisabled;
+    }
+  });
+  if(submit){submit.disabled=blocked||Boolean(intent?.pending)||Boolean(form.counterOrderAcknowledged);
+    submit.textContent=intent?(intent.pending?'Submitting original order…':'Retry original order'):'Create order'}
+  if(review){review.hidden=!counterHistoryReviewRequired;review.disabled=Boolean(counterIntent)}
+  form.setAttribute('aria-busy',intent?.pending?'true':'false');
+  if(notice)notice.textContent=message||(counterHistoryReviewRequired
+    ?'A previous counter order may have been created. Check existing Orders before entering it again. The previous private instruction was cleared when the session changed.'
+    :other?'An earlier counter order is unresolved in another business. Return to that business to check or retry the original order.'
+    :intent?.pending?'Submitting the original order. Keep this page open and do not enter the order again.'
+    :intent?'The order result is unconfirmed. Retry the original order to check or complete it. After reloading or opening another tab, check existing Orders before entering it again.':'');
+}
+function createCounterIntent(form,operation,catalog,items){
+  if(typeof window.crypto?.randomUUID!=='function')throw new Error('This browser cannot safely submit an order. Update your browser and try again.');
+  const key=window.crypto.randomUUID();
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(key))throw new Error('An order reference could not be created. Try again.');
+  const fields={customer:form.querySelector('#counterCustomer').value,payment:form.querySelector('#counterPayment').value,note:form.querySelector('#counterNote').value};
+  const displayedItems=counterOrderItems(form,{includeEmpty:true});
+  const additional=[...form.querySelectorAll('[data-counter-product]')].map(input=>Boolean(input.closest('.counterProduct').querySelector('[data-counter-remove-line]')));
+  const products=displayedItems.map(item=>catalog.find(product=>Number(product.id)===item.product_id&&(product.source_kind||'product')===item.source_kind));
+  if(products.some(product=>!product))throw new Error('Choose products from the current counter catalog.');
+  const body=JSON.stringify({business_id:operation.businessId,customer_name:fields.customer||'Walk-in customer',items,
+    fulfilment_method:'pickup',payment_method:fields.payment,counter_presence:true,note:fields.note});
+  return{instruction:Object.freeze({key,body,businessId:operation.businessId,
+    owner:Object.freeze({accountId:operation.owner.accountId,session:operation.owner.session}),
+    fields:Object.freeze(fields),additional:Object.freeze(additional),items:JSON.parse(JSON.stringify(displayedItems)),products:JSON.parse(JSON.stringify(products))}),pending:false};
+}
+
 function orderIdentity(){
   const state=window.BusinessLifeProfileState,accountId=Number(state?.accountId??state?.snapshot?.account?.id);
   return {accountId,session:window.ABLSession?.csrfToken?.(),surface:state?.surface,role:state?.activeRole,navigationEpoch:state?.navigationEpoch};
@@ -12,6 +110,7 @@ function sameOrderIdentity(a,b){return Boolean(a&&b&&a.accountId===b.accountId&&
 function validOrderIdentity(identity,mode){return Boolean(orderToken()&&identity.accountId>0&&identity.surface==='profile'&&identity.role===mode)}
 function clearOrderPickers(){productsCache=[];productsLoadError='';directSaleInventory=[];directSaleInventoryError=''}
 function invalidateOrders({leave=false}={}){
+  reconcileCounterOwner();counterIntentView=null;
   ordersViewEpoch++;ordersRequest=null;ordersMutation=null;clearOrderPickers();closeOrderModal();
   if(leave){ordersMode=null;ordersOwner=null;merchantBusinessId=null;if(orderWorkspace){orderWorkspace.classList.add('hidden');orderWorkspace.innerHTML=''}}
 }
@@ -211,39 +310,82 @@ function counterProductRow(p,{additional=false}={}){
   const remove=additional?'<button type="button" class="counterChoiceButton" data-counter-remove-line>Remove this line</button>':'';
   return `<div class="counterProduct" data-counter-key="${h(key)}"><div><strong>${h(p.name)}</strong><small>${h(p.category)} • ${php(p.selling_price)}${p.published===false?' · Private':''}${p.available===false?' · '+h(nice(p.blocked_reason||'unavailable')):''}</small>${variants}${modifiers}${choices}${remove}</div><input type="number" min="0" step="1" value="0" data-counter-product="${p.id}" data-counter-source="${h(source)}" aria-label="Quantity for ${h(p.name)}" ${p.available===false?'disabled':''}></div>`
 }
-function counterForm(){return `<section class="orderCreateCard"><h2>+ New counter order</h2><p>Create a present/walk-in order without leaving the Merchant workspace. Active private Catalog items are available here.</p><form id="counterOrderForm" class="orderCreateGrid"><div class="orderCreateGrid two"><label>Customer name<input id="counterCustomer" placeholder="Walk-in customer"></label><label>Payment<select id="counterPayment"><option value="cash">Cash</option><option value="online">Online / digital</option></select></label></div><div class="counterProducts">${productsCache.length?productsCache.map(p=>counterProductRow(p)).join(''):productsLoadError?`<div class="ordersEmpty ordersInlineError" role="alert">Counter catalog could not be loaded. Use Refresh to try again.<small>${h(productsLoadError)}</small></div>`:'<div class="ordersEmpty">Create active products in Catalog first.</div>'}</div><label>Order note<textarea id="counterNote" rows="2" placeholder="No onions, extra sauce…"></textarea></label><div class="orderCreateActions"><button class="createOrderPrimary" type="submit">Create order</button></div><div id="counterMessage" class="avatarHint"></div></form></section>`}
-function counterOrderItems(f){
+function counterForm(){return `<section class="orderCreateCard"><h2>+ New counter order</h2><p>Create a present/walk-in order without leaving the Merchant workspace. Active private Catalog items are available here.</p><form id="counterOrderForm" class="orderCreateGrid"><div class="orderCreateGrid two"><label>Customer name<input id="counterCustomer" placeholder="Walk-in customer"></label><label>Payment<select id="counterPayment"><option value="cash">Cash</option><option value="online">Online / digital</option></select></label></div><div class="counterProducts">${productsCache.length?productsCache.map(p=>counterProductRow(p)).join(''):productsLoadError?`<div class="ordersEmpty ordersInlineError" role="alert">Counter catalog could not be loaded. Use Refresh to try again.<small>${h(productsLoadError)}</small></div>`:'<div class="ordersEmpty">Create active products in Catalog first.</div>'}</div><label>Order note<textarea id="counterNote" rows="2" placeholder="No onions, extra sauce…"></textarea></label><div class="orderCreateActions"><button class="createOrderPrimary" data-counter-submit type="submit">Create order</button><button class="createOrderPrimary" data-counter-reviewed type="button" hidden>I checked existing Orders</button></div><div id="counterMessage" class="avatarHint" role="status" aria-live="polite"></div></form></section>`}
+function counterOrderItems(f,{includeEmpty=false}={}){
   return [...f.querySelectorAll('[data-counter-product]')].map(i=>{
     const row=i.closest('.counterProduct'),variant=row.querySelector('[data-counter-variant]');
     return{product_id:Number(i.dataset.counterProduct),source_kind:i.dataset.counterSource||'product',quantity:Number(i.value),
       variant_id:variant?.value?Number(variant.value):null,
       modifier_option_ids:[...row.querySelectorAll('[data-counter-modifier]:checked')].map(option=>Number(option.dataset.counterModifier))}
-  }).filter(i=>i.quantity>0)
+  }).filter(i=>includeEmpty||i.quantity>0)
 }
 function bindCounterForm(){
   const f=document.getElementById('counterOrderForm');if(!f)return;
   const operation=orderOperation(f),catalog=productsCache,field=id=>f.querySelector('#'+id);
+  const retained=counterIntentFor(operation);
+  counterIntentView={form:f,operation,intent:retained};
+  syncCounterIntentControls(f,operation,retained,{restore:Boolean(retained)});
+  f.querySelector('[data-counter-reviewed]')?.addEventListener('click',()=>{
+    reconcileCounterOwner();
+    if(!orderOperationCurrent(operation)||counterIntent||!counterHistoryReviewRequired)return;
+    counterHistoryReviewRequired=false;syncCounterIntentControls(f,operation);
+  });
   f.onclick=event=>{
-    if(!orderOperationCurrent(operation))return;
+    reconcileCounterOwner();
+    if(!orderOperationCurrent(operation)||counterIntent||counterHistoryReviewRequired||f.counterOrderAcknowledged)return;
     const add=event.target.closest('[data-counter-add-line]');
     if(add){
-      const product=catalog.find(p=>`${p.source_kind||'product'}:${p.id}`===add.dataset.counterAddLine);
+      const product=catalog.find(p=>(p.source_kind||'product')+':'+p.id===add.dataset.counterAddLine);
       if(product)add.closest('.counterProduct').insertAdjacentHTML('afterend',counterProductRow(product,{additional:true}));
       return;
     }
     event.target.closest('[data-counter-remove-line]')?.closest('.counterProduct')?.remove();
   };
   f.onsubmit=async e=>{
-    e.preventDefault();if(!orderOperationCurrent(operation))return;const items=counterOrderItems(f),msg=field('counterMessage');msg.textContent='';
-    if(!items.length){msg.textContent='Choose at least one product.';return}
-    if(items.some(i=>catalog.find(p=>p.id===i.product_id&&p.source_kind===i.source_kind)?.variant_mode&&!i.variant_id)){msg.textContent='Choose a variant for each selected product.';return}
+    e.preventDefault();reconcileCounterOwner();
+    if(!orderOperationCurrent(operation)||f.counterOrderAcknowledged||counterHistoryReviewRequired)return;
+    let intent=counterIntentFor(operation);
+    if(counterIntent&&!intent||intent?.pending)return;
+    const msg=field('counterMessage');
+    if(!intent){
+      const items=counterOrderItems(f);msg.textContent='';
+      if(!items.length){msg.textContent='Choose at least one product.';return}
+      if(items.some(item=>catalog.find(p=>Number(p.id)===item.product_id&&(p.source_kind||'product')===item.source_kind)?.variant_mode&&!item.variant_id)){
+        msg.textContent='Choose a variant for each selected product.';return;
+      }
+      try{intent=createCounterIntent(f,operation,catalog,items)}
+      catch(error){msg.textContent=error.message;return}
+    }
     if(!beginOrderMutation(operation))return;
+    counterIntent=intent;intent.pending=true;counterIntentView={form:f,operation,intent};
+    syncCounterIntentControls(f,operation,intent,{restore:true});
     try{
-      await oapi('/api/orders/merchant/create',{method:'POST',body:JSON.stringify({business_id:operation.businessId,customer_name:field('counterCustomer').value||'Walk-in customer',items,fulfilment_method:'pickup',payment_method:field('counterPayment').value,counter_presence:true,note:field('counterNote').value})});
-      endOrderMutation(operation);if(!orderOperationCurrent(operation))return;
-      toast('Order created.');await renderMerchantOrders(false,true)
-    }catch(err){if(orderOperationCurrent(operation))msg.textContent=err.message}finally{endOrderMutation(operation)}
-  }
+      const response=await requestCounterIntent(intent),result=response.data;
+      reconcileCounterOwner();
+      if(counterIntent!==intent)return;
+      if(![200,201].includes(response.status)||!counterAckMatches(result,intent,'committed')
+        ||result.counter_intent.replayed!==(response.status===200))throw new Error('The order acknowledgement could not be confirmed.');
+      const view=counterViewCurrent(intent)?counterIntentView:null;
+      intent.pending=false;intent.instruction=null;counterIntent=null;counterIntentView=null;f.counterOrderAcknowledged=true;
+      endOrderMutation(operation);
+      if(!view)return;
+      view.form.counterOrderAcknowledged=true;
+      syncCounterIntentControls(view.form,view.operation,null,{message:'Order created. Refreshing Orders…'});
+      toast('Order created.');await renderMerchantOrders(false,true);
+    }catch(error){
+      reconcileCounterOwner();
+      if(counterIntent!==intent)return;
+      intent.pending=false;
+      const view=counterViewCurrent(intent)?counterIntentView:null;
+      if(error.status===409&&counterAckMatches(error.data,intent,'rejected')){
+        intent.instruction=null;counterIntent=null;counterIntentView=null;
+        if(view)syncCounterIntentControls(view.form,view.operation,null,{message:'This order was not created. Review the details before submitting a new order.'});
+      }else if(view){
+        syncCounterIntentControls(view.form,view.operation,intent,{message:(error.message?error.message+' ':'')
+          +'The order result is unconfirmed. Retry the original order; do not enter it again. Keep this page open, or check existing Orders after reloading.'});
+      }
+    }finally{endOrderMutation(operation)}
+  };
 }
 
 function lane(name,orders){return `<section class="orderLane"><div class="orderLaneHeader"><h2>${h(name)}</h2><span>${orders.length}</span></div><div class="orderCards">${orders.length?orders.map(merchantCard).join(''):'<div class="ordersEmpty">Nothing here</div>'}</div></section>`}
@@ -314,7 +456,9 @@ function reconcileOrderBusiness(id){
   invalidateOrders();merchantBusinessId=id;renderMerchantOrders().catch(()=>{});
 }
 function observe(){
+  window.addEventListener?.('beforeunload',event=>{reconcileCounterOwner();if(counterIntent||counterHistoryReviewRequired){event.preventDefault();event.returnValue=''}});
   document.addEventListener('abl:profile-state',e=>{
+    reconcileCounterOwner();
     if(ordersMode&&!sameOrderIdentity(ordersOwner,orderIdentity()))invalidateOrders({leave:true});
     else if(ordersMode==='merchant')reconcileOrderBusiness(selectedMerchantBusiness());
     decorate(e.detail).catch(()=>{});
@@ -323,7 +467,7 @@ function observe(){
     if(e.detail?.role==='merchant'&&orderIdentity().role==='merchant')reconcileOrderBusiness(selectedMerchantBusiness());
   },{passive:true});
   document.addEventListener('abl:feature-workspace',e=>{if(ordersMode&&e.detail?.workspaceId!=='ordersWorkspace')invalidateOrders({leave:true})},{passive:true});
-  document.addEventListener('abl:auth-expired',()=>invalidateOrders({leave:true}),{passive:true});
+  document.addEventListener('abl:auth-expired',()=>{forgetCounterIntent();invalidateOrders({leave:true})},{passive:true});
   document.addEventListener('visibilitychange',()=>{if(!ordersMode)return;if(document.hidden)invalidateOrders();else refreshVisibleOrders()},{passive:true});
 }
 
