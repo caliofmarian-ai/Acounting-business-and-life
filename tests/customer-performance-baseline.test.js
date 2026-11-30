@@ -153,7 +153,8 @@ test('Customer Money Home aggregates use one database round trip',()=>{
   assert.match(block,/FROM orders/);
   assert.match(block,/FROM payment_intents/);
   assert.match(block,/FROM refunds r/);
-  assert.match(block,/payment_intents\.status=succeeded/);
+  assert.match(block,/SUM\(amount\) FILTER\(WHERE status IN \('succeeded','partially_refunded','refunded'\)\)/);
+  assert.match(block,/payment_intents\.status in succeeded, partially_refunded, refunded \(gross; refunds shown separately\)/);
   assert.match(block,/orders\.outstanding_amount/);
   assert.match(block,/refunds\.status=succeeded/);
 });

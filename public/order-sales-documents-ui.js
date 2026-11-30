@@ -22,6 +22,38 @@
     return (code==='PHP'?'₱':code+' ')+
       new Intl.NumberFormat('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(raw));
   };
+  const emailDeliveryCopy=Object.freeze({
+    not_requested:['Email not requested','Your saved document is available here.'],
+    pending:['Email queue confirmation pending','The queue result is not yet confirmed. Your document remains available here.'],
+    queued:['Email queued','Waiting for the email service. Delivery is not yet confirmed.'],
+    queue_failed:['Email could not be queued','Your document remains available here.'],
+    delivering:['Email sending','The email service is processing this attempt. Delivery is not yet confirmed.'],
+    retry:['Email retry pending','The email service will retry this attempt. Your document remains available here.'],
+    not_configured:['Email unavailable','The email service is unavailable. Your document remains available here.'],
+    skipped:['Email not sent','This attempt was not sent. Your document remains available here.'],
+    failed:['Email failed','This attempt failed. Your document remains available here.'],
+    accepted:['Email accepted by provider','The provider accepted this message. Delivery is not yet confirmed.'],
+    sent:['Email sent by provider','The provider reports this message was sent. Delivery is not yet confirmed.'],
+    delivered:['Email delivery confirmed','The provider confirmed delivery. This does not confirm the message was read.'],
+    delivery_delayed:['Email delivery delayed','The provider reported a delay. Delivery is not yet confirmed.'],
+    bounced:['Email bounced','The provider could not deliver this attempt. Your document remains available here.'],
+    complained:['Email reported as spam','The provider recorded a spam report. Your document remains available here.'],
+    suppressed:['Email not sent by provider','The provider stopped this attempt. Your document remains available here.'],
+    unknown:['Email status unavailable','Refresh to check this attempt. Your document remains available here.']
+  });
+  function emailDeliveryHtml(delivery){
+    const status=typeof delivery?.status==='string'&&Object.hasOwn(emailDeliveryCopy,delivery.status)
+      ?delivery.status:'unknown';
+    const [label,detail]=emailDeliveryCopy[status];
+    const rawTime=delivery?.updated_at||delivery?.requested_at;
+    const time=typeof rawTime==='string'&&rawTime.trim()?new Date(rawTime):null;
+    const timestamp=time&&Number.isFinite(time.getTime())
+      ?'<small>'+(delivery.updated_at?'Updated: ':'Requested: ')+esc(new Intl.DateTimeFormat('en-PH',{
+        timeZone:'Asia/Manila',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'
+      }).format(time))+' (Asia/Manila)</small>':'';
+    return '<div class="osdEmail" data-osd-email-status="'+status+'"><span>Latest email: '+label+'</span>'+
+      '<small>'+detail+'</small>'+timestamp+'</div>';
+  }
   async function api(path,init={}){
     const response=await fetch(path,{credentials:'same-origin',cache:'no-store',...init});
     const data=await response.json().catch(()=>({}));
@@ -49,6 +81,9 @@
       .osdRow a{color:#0c668c;text-decoration:underline;min-height:34px;display:inline-flex;align-items:center;width:max-content}
       .osdSend{min-height:43px;padding:10px 14px;border-radius:10px;background:#096b61;color:#fff;border:0;font:750 14px system-ui;cursor:pointer;width:max-content}
       .osdSend:disabled{background:#b5c3c5;cursor:not-allowed}.osdMessage{font:14px/1.4 system-ui;color:#097866;min-height:18px}.osdMessage.error{color:#b3261e}
+      .osdEmail{display:grid;gap:3px;padding:8px 10px;background:#f3f7fa;border-radius:8px}.osdEmail span{font-weight:650}
+      .osdRefresh{min-height:44px;padding:10px 14px;border:1px solid #bbc9d1;border-radius:10px;background:#fff;color:#102731;font:650 14px system-ui;cursor:pointer;justify-self:start}
+      .osdRefresh:disabled{cursor:wait;color:#58707d}
       .osdDisclaimer{font:13px/1.55 system-ui;background:#f3f7fa;border-radius:10px;padding:11px;color:#465f6b}
       @media(max-width:600px){.osdPanel{height:100dvh;border-radius:0}.osdBody{padding:12px}.osdHeader{padding:12px}}
     `;
@@ -61,8 +96,9 @@
       (view==='merchant'?'Email customer order documents':'My purchase documents')+
       '</h2><p>Business & Life accounting records</p></div><button class="osdClose" type="button" aria-label="Close">×</button></div>'+
       '<div class="osdBody"><div class="osdDisclaimer">These are commercial order/payment records, not automatically valid BIR tax invoices. An email request is queued, not instantly marked delivered.</div>'+
-      '<div id="osdMessage" class="osdMessage" role="status"></div><div id="osdContent">Loading…</div></div></div>';
+      '<div id="osdMessage" class="osdMessage" role="status"></div><button class="osdRefresh" type="button" data-osd-refresh>Refresh documents and email status</button><div id="osdContent">Loading…</div></div></div>';
     modal.querySelector('.osdClose').onclick=close;
+    modal.querySelector('[data-osd-refresh]').onclick=refresh;
     document.body.appendChild(modal);
   }
   const documentLink=id=>API+'/'+Number(id)+'/print';
@@ -70,6 +106,7 @@
     return '<div class="osdRow"><strong>'+esc(d.order_number||'Order')+' · '+esc(d.document_class.replaceAll('_',' '))+'</strong>'+
       '<small>'+esc(d.company_name||'Merchant')+' · '+esc(date(d.created_at))+' · '+esc(peso(d.total,d.currency_code))+'</small>'+
       '<small>Recorded paid: '+esc(peso(d.paid,d.currency_code))+' · Still due: '+esc(peso(d.amount_due,d.currency_code))+'</small>'+
+      emailDeliveryHtml(d.email_delivery)+
       '<a href="'+documentLink(d.id)+'" target="_blank" rel="noopener">View / Print / Save as PDF</a></div>';
   }
   async function customer(){
@@ -126,7 +163,7 @@
     }).join('');
     box.innerHTML='<section class="osdBox"><h3>Eligible completed or paid orders</h3>'+
       (list||'<p>No eligible registered-Customer orders for this business.</p>')+'</section>'+
-      '<section class="osdBox"><h3>Sent / archived purchase records</h3>'+
+      '<section class="osdBox"><h3>Archived purchase records</h3>'+
       (docs.documents?.length?docs.documents.map(documentItem).join(''):'<p>No order documents saved yet.</p>')+'</section>';
     box.querySelectorAll('[data-osd-send]').forEach(button=>button.onclick=()=>send(Number(button.dataset.osdSend),button));
   }
@@ -199,6 +236,22 @@
       const x=openedModal.querySelector('#osdContent');
       if(x)x.textContent='Unable to load purchase documents.';
     }
+  }
+  async function refresh(){
+    const panel=modal,button=panel?.querySelector('[data-osd-refresh]');
+    if(!panel||button?.disabled)return;
+    if(button)button.disabled=true;
+    const box=panel.querySelector('#osdContent');
+    if(box)box.textContent='Refreshing documents…';
+    setMessage('');
+    const loading=mode==='merchant'?merchant():customer();
+    const epoch=documentLoadEpoch;
+    try{await loading}
+    catch(e){
+      if(modal!==panel||documentLoadEpoch!==epoch)return;
+      setMessage(e.message,true);
+      if(box)box.textContent='Unable to refresh purchase documents. Try Refresh again.';
+    }finally{if(button)button.disabled=false}
   }
   function mount(){
     const workspace=document.getElementById('ordersWorkspace');

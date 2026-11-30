@@ -1,0 +1,82 @@
+name: Customer Money gross refund exact head #900
+
+on:
+  pull_request:
+    paths:
+      - 'profile-money-core.js'
+      - 'qa-customer-money-gross-refund-900.js'
+      - 'qa-acceptance.js'
+      - 'tests/qa-customer-money-gross-refund-900.test.js'
+      - 'tests/profile-money-workspaces.test.js'
+      - 'tests/customer-performance-baseline.test.js'
+      - 'scripts/customer-money-gross-refund-postgres-900.mjs'
+      - 'scripts/customer-money-gross-refund-runtime-900.mjs'
+      - '.github/workflows/customer-money-gross-refund-900.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  exact-source-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: abl_customer_money_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d abl_customer_money_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: abl_customer_money_ci
+      NODE_ENV: test
+      ABL_CUSTOMER_MONEY_CI: '1'
+      RAILWAY_GIT_COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+      CUSTOMER_MONEY_900_REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - name: Verify literal head
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Check authenticated harness syntax
+        run: node --check scripts/customer-money-gross-refund-runtime-900.mjs
+      - name: Gross payment lifecycle with real PostgreSQL
+        run: node --test scripts/customer-money-gross-refund-postgres-900.mjs
+      - name: Read model, one-round-trip and QA restoration regressions
+        run: node --test tests/profile-money-workspaces.test.js tests/customer-performance-baseline.test.js tests/qa-customer-money-gross-refund-900.test.js tests/qa-credential-restoration.test.js
+      - name: Authenticated Customer Home and My Money on the full disposable gateway
+        env:
+          APP_ENV: test
+          RAILWAY_SERVICE_NAME: accounting-customer-money-ci
+          PAYMONGO_MODE: test
+          PAYMONGO_LIVE_ENABLED: 'false'
+          AUTH_EMAIL_PROVIDER: disabled
+          CUSTOMER_MONEY_900_EVIDENCE_DIR: ${{ runner.temp }}/customer-money-gross-refund-900-evidence
+        run: node scripts/customer-money-gross-refund-runtime-900.mjs
+      - name: Preserve synthetic authenticated acceptance result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: customer-money-gross-refund-900-evidence
+          path: ${{ runner.temp }}/customer-money-gross-refund-900-evidence
+          if-no-files-found: ignore
+          retention-days: 7

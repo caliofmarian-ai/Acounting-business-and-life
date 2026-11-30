@@ -1,3 +1,4 @@
+import {MERCHANT_TEAM_TERMINAL_863_WAVE,runMerchantTeamTerminal863Acceptance} from './qa-merchant-team-terminal-863.js';
 import {INVENTORY_ORIGIN_841_WAVE,runInventoryOrigin841Acceptance} from './qa-inventory-origin-841.js';
 import {PREPARED_REMOVAL_877_WAVE,runPreparedRemoval877Acceptance} from './qa-prepared-removal-877.js';
 import {PURCHASE_DOCUMENTS_856_WAVE,runPurchaseDocuments856Acceptance} from './qa-purchase-documents-856.js';
@@ -6,6 +7,7 @@ import {PRICE_COMPARISON_16_WAVE,runPriceComparison16Acceptance} from './qa-pric
 import {PURCHASE_INTENT_881_WAVE,runPurchaseIntent881Acceptance} from './qa-purchase-intent-881.js';
 import {RECEIPT_VARIANCE_860_WAVE,runReceiptVariance860Acceptance} from './qa-receipt-variance-860.js';
 import {RECEIPT_INTELLIGENCE_860_WAVE,runReceiptIntelligence860Acceptance} from './qa-receipt-intelligence-860.js';
+import {CUSTOMER_MONEY_GROSS_REFUND_900_WAVE,runCustomerMoneyGrossRefund900Acceptance} from './qa-customer-money-gross-refund-900.js';
 import {NOTIFICATION_LOCALE_25_WAVE,runNotificationLocale25Acceptance} from './qa-notification-locale-25.js';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
@@ -94,10 +96,12 @@ ACCEPTANCE_WAVES.add(INVENTORY_ORIGIN_841_WAVE);
 ACCEPTANCE_WAVES.add(PREPARED_REMOVAL_877_WAVE);
 ACCEPTANCE_WAVES.add(PURCHASE_DOCUMENTS_856_WAVE);
 ACCEPTANCE_WAVES.add(CUSTOMER_SALES_DOCUMENTS_857_WAVE);
+ACCEPTANCE_WAVES.add(MERCHANT_TEAM_TERMINAL_863_WAVE);
 ACCEPTANCE_WAVES.add(PRICE_COMPARISON_16_WAVE);
 ACCEPTANCE_WAVES.add(PURCHASE_INTENT_881_WAVE);
 ACCEPTANCE_WAVES.add(RECEIPT_VARIANCE_860_WAVE);
 ACCEPTANCE_WAVES.add(RECEIPT_INTELLIGENCE_860_WAVE);
+ACCEPTANCE_WAVES.add(CUSTOMER_MONEY_GROSS_REFUND_900_WAVE);
 ACCEPTANCE_WAVES.add(NOTIFICATION_LOCALE_25_WAVE);
 
 const clean=(value,max=300)=>String(value??'').trim().slice(0,max);
@@ -6437,10 +6441,16 @@ export async function runQaAcceptanceIfRequested({pool,port,env=process.env}){
   const base='http://127.0.0.1:'+Number(port);
   let finalResult;
   try{
-    const result=config.wave===CUSTOMER_SALES_DOCUMENTS_857_WAVE
+    const result=config.wave===MERCHANT_TEAM_TERMINAL_863_WAVE
+       ?await runMerchantTeamTerminal863Acceptance({pool,base,env,aliases:{merchant:MERCHANT_ALIAS}})
+       :config.wave===CUSTOMER_SALES_DOCUMENTS_857_WAVE
        ?await runCustomerSalesDocuments857Acceptance({pool,base,secret:config.secret,env,
          aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
          helpers:{qaAccountSession,ensureActiveRole}})
+       :config.wave===CUSTOMER_MONEY_GROSS_REFUND_900_WAVE
+       ?await runCustomerMoneyGrossRefund900Acceptance({pool,base,secret:config.secret,env,
+         aliases:{customer:CUSTOMER_ALIAS,merchant:MERCHANT_ALIAS},
+         helpers:{requestJson,expectStatus,qaAccountSession,ensureActiveRole}})
        :config.wave===NOTIFICATION_LOCALE_25_WAVE
        ?await runNotificationLocale25Acceptance({pool,base,secret:config.secret,env,
          aliases:{customer:CUSTOMER_ALIAS},helpers:{qaAccountSession,requestJson}})
@@ -6660,4 +6670,5 @@ export {MERCHANT_COUNTER_ORDERS_V1_WAVE};
 export {RECEIPT_VARIANCE_860_WAVE};
 export {RECEIPT_INTELLIGENCE_860_WAVE};
 export {CUSTOMER_SALES_DOCUMENTS_857_WAVE};
+export {CUSTOMER_MONEY_GROSS_REFUND_900_WAVE};
 export {NOTIFICATION_LOCALE_25_WAVE};
