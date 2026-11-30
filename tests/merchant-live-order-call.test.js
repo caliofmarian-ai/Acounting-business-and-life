@@ -40,7 +40,7 @@ test('real PCM frames travel in both directions; a correction interrupts previou
     assert.equal(client.sent.at(-1).type,'interrupt');
     up.event({type:'response.done',response:{id:'r1',status:'cancelled'}});
     up.event({type:'input_audio_buffer.committed'});up.event({type:'response.created',response:{id:'r2'}});
-    up.event({type:'response.done',response:{id:'r2',status:'completed',output:[{type:'function_call',name:'update_order',call_id:'edit',arguments:JSON.stringify({operations:[]})}]}});
+    up.event({type:'response.done',response:{id:'r2',status:'completed',output:[{type:'function_call',name:'start_order',call_id:'edit',arguments:JSON.stringify({customer_name:null,items:[]})}]}});
     await tick();assert.deepEqual(operations,[]);assert.equal(client.sent.at(-1).clarify,true);
     assert.equal(up.sent.at(-1).type,'response.create');assert.equal(up.sent.some(e=>e.type==='order.create'),false);
   }finally{client.close();}
@@ -51,7 +51,7 @@ test('oversized microphone frame and stale merchant stop upstream; session contr
   client.emit('message',Buffer.alloc(9602),true);assert.equal(up.readyState,3);
   const second=pair({validate:async()=>{throw new Error('gone');},apply:async()=>assert.fail()});
   second.up.event({type:'input_audio_buffer.committed'});second.up.event({type:'response.created',response:{id:'r'}});
-  second.up.event({type:'response.done',response:{id:'r',status:'completed',output:[{type:'function_call',name:'update_order',call_id:'c',arguments:'{}'}]}});
+  second.up.event({type:'response.done',response:{id:'r',status:'completed',output:[{type:'function_call',name:'start_order',call_id:'c',arguments:'{"customer_name":null,"items":[]}'}]}});
   await tick();assert.equal(second.client.readyState,3);
 });
 
@@ -61,7 +61,7 @@ test('a verified order edit is followed by a spoken answer without another tool 
     up.event({type:'input_audio_buffer.committed'});
     up.event({type:'response.created',response:{id:'edit'}});
     up.event({type:'response.done',response:{id:'edit',status:'completed',output:[
-      {type:'function_call',name:'update_order',call_id:'edit1',arguments:'{}'}
+      {type:'function_call',name:'start_order',call_id:'edit1',arguments:'{"customer_name":null,"items":[]}'}
     ]}});
     await tick();
     assert.equal(up.sent.at(-2).item.type,'function_call_output');
@@ -81,7 +81,7 @@ test('a correction takes priority over an earlier readback during catalog valida
     up.event({type:'input_audio_buffer.committed'});
     up.event({type:'response.created',response:{id:'first'}});
     up.event({type:'response.done',response:{id:'first',status:'completed',output:[
-      {type:'function_call',name:'update_order',call_id:'first-edit',arguments:'{}'}
+      {type:'function_call',name:'start_order',call_id:'first-edit',arguments:'{"customer_name":null,"items":[]}'}
     ]}});
     up.event({type:'input_audio_buffer.speech_started'});
     release();await tick();
@@ -102,7 +102,7 @@ test('a clarification reports the retained order so the next voice turn can fini
     up.event({type:'input_audio_buffer.committed'});
     up.event({type:'response.created',response:{id:'ask'}});
     up.event({type:'response.done',response:{id:'ask',status:'completed',output:[
-      {type:'function_call',name:'update_order',call_id:'ask1',arguments:'{}'}
+      {type:'function_call',name:'start_order',call_id:'ask1',arguments:'{"customer_name":null,"items":[]}'}
     ]}});
     await tick();
     const result=JSON.parse(up.sent.at(-2).item.output);
@@ -116,6 +116,31 @@ test('a clarification reports the retained order so the next voice turn can fini
 test('a reviewed quote always maps to the same submission reference',()=>{
   const ref=liveOrderRequestKey('example');assert.match(ref,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(ref,liveOrderRequestKey('example'));assert.notEqual(ref,liveOrderRequestKey('changed'));
+});
+
+test('opening a cart can only add named items and a subsequent quantity edit changes only one existing line',async()=>{
+  const turns=[];
+  const {client,up}=pair({apply:async(_,turn)=>{
+    turns.push(turn.operations);
+    return {draft:{lines:[{line_key:'soup',name:'Soup',quantity:1,variant_name:null,modifier_names:[]}]},signed:null};
+  }});
+  const submit=(id,name,args)=>{
+    up.event({type:'response.created',response:{id}});
+    up.event({type:'response.done',response:{id,status:'completed',output:[{type:'function_call',name,call_id:id,arguments:JSON.stringify(args)}]}});
+  };
+  try{
+    up.event({type:'input_audio_buffer.committed'});
+    assert.deepEqual(up.sent.at(-1).response.tools.map(t=>t.name),['start_order']);
+    const soup={product_name:'Soup',quantity:1,variant_name:null,modifier_names:[]};
+    submit('open','start_order',{customer_name:'Anna',items:[soup]});await tick();
+    assert.deepEqual(turns[0].map(op=>op.action),['set_customer','add']);
+    up.event({type:'response.created',response:{id:'speak'}});
+    up.event({type:'response.done',response:{id:'speak',status:'completed',output:[]}});
+    up.event({type:'input_audio_buffer.committed'});
+    assert.deepEqual(up.sent.at(-1).response.tools.map(t=>t.name),['set_item_quantity','update_order']);
+    submit('edit','set_item_quantity',{...soup,quantity:2});await tick();
+    assert.deepEqual(turns[1],[{...soup,quantity:2,action:'set_quantity',line_reference:null}]);
+  }finally{client.close();}
 });
 
 test('an upstream credential rejection before any media releases only the failed reservation',async()=>{

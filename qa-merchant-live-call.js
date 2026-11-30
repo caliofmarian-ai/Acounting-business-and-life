@@ -65,18 +65,23 @@ export async function runLiveCallQa({pool,base,secret,env,email,qaAccountSession
     }
     await until(()=>ready,'live provider session');
     await speak(socket,'open');
-    const matches=(quantity,total)=>{
+    const mismatch=(quantity,total)=>{
       const q=quote?.quote;
-      return q?.business_id===bid&&/^ann?a$/i.test(q.customer_name)&&q.currency_code==='PHP'&&q.payment_status==='unpaid'&&
-        q.fulfilment_method==='pickup'&&q.line_items.length===2&&q.total_centavos===total&&
-        q.line_items.some(l=>l.name===soup.name&&l.quantity===quantity)&&q.line_items.some(l=>l.name===juice.name&&l.quantity===1);
+      if(!q)return 'verified draft';
+      if(q.business_id!==bid||q.currency_code!=='PHP'||q.payment_status!=='unpaid'||q.fulfilment_method!=='pickup')return 'business or order terms';
+      if(!/^ann?a$/i.test(q.customer_name))return 'fixture customer';
+      if(q.line_items.length!==2)return 'number of items';
+      if(!q.line_items.some(l=>l.name===soup.name&&l.quantity===quantity))return 'soup quantity';
+      if(!q.line_items.some(l=>l.name===juice.name&&l.quantity===1))return 'juice quantity';
+      return q.total_centavos===total?'':'peso total';
     };
     // Let the first readback finish as a listener would. Barge-in is exercised separately.
     async function hearOrder(quantity,total,amountWords,stage){
       let deadline=Date.now()+22_000;
       const remaining=()=>Math.max(0,deadline-Date.now());
-      await until(()=>matches(quantity,total)||clarification,stage+' catalog quantities or clarification',remaining());
-      if(clarification){
+      const asked=()=>clarification||(/\?\s*$/.test(caption)&&Boolean(mismatch(quantity,total)));
+      await until(()=>!mismatch(quantity,total)||asked(),()=>stage+' '+mismatch(quantity,total),remaining());
+      if(asked()){
         assert(!clarified,stage+' requires another clarification: '+reason);
         await until(()=>audioBytes>audioAtQuote+2400&&Boolean(caption),stage+' audible clarification',remaining());
         console.log('QA_LIVE_ORDER_CHECK '+stage+'_clarification_'+reason);
@@ -85,12 +90,13 @@ export async function runLiveCallQa({pool,base,secret,env,email,qaAccountSession
         await speak(socket,stage==='first'?'clarify-open':'correct');
         deadline=Date.now()+22_000;
       }
-      await until(()=>matches(quantity,total),()=>stage+' catalog quantities or total (clarification: '+clarification+', reason: '+reason+')',remaining());
+      await until(()=>!mismatch(quantity,total),()=>stage+' '+mismatch(quantity,total)+' (clarification: '+clarification+', reason: '+reason+')',remaining());
       await until(()=>audioBytes>audioAtQuote+2400,stage+' speaker audio after catalog validation',remaining());
       await until(()=>amountWords.test(caption),stage+' spoken peso total',remaining());
       console.log('QA_LIVE_ORDER_CHECK '+stage+'_catalog_audio_and_total_verified');
     }
     await hearOrder(1,6500,/\b(?:65|sixty[-\s]+five)\b/i,'first');
+    caption='';
     await speak(socket,'correct');
     await hearOrder(2,10000,/\b(?:100|(?:one |a )?hundred)\b/i,'corrected');
     socket.close();const q=quote.quote;
