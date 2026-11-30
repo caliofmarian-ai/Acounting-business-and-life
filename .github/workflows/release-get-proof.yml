@@ -1,0 +1,87 @@
+name: Release Public GET Proof
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - '.github/workflows/release-get-proof.yml'
+      - '.github/release-get-proof-pins.json'
+      - 'scripts/release-get-proof.mjs'
+      - 'tests/release-get-proof.test.js'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Public surface to inspect without authentication or writes
+        type: choice
+        options: [production, preview]
+        required: true
+      revision:
+        description: Exact 40-character source commit expected on that surface
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-get-proof-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: ${{ github.repository == 'caliofmarian-ai/Acounting-business-and-life' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Verify read-only guards
+        run: node --test tests/release-get-proof.test.js
+      - name: Resolve explicit source targets
+        id: targets
+        run: node scripts/release-get-proof.mjs --plan >> "$GITHUB_OUTPUT"
+  proof:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Check out reviewed proof implementation
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: proof-tools
+          persist-credentials: false
+      - name: Check out exact expected application source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+          path: expected-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Inspect public revision, source bytes, denial and disabled-intake boundaries
+        env:
+          RELEASE_GET_TARGET: ${{ matrix.target }}
+          RELEASE_GET_REVISION: ${{ matrix.revision }}
+          RELEASE_GET_SOURCE_ROOT: ${{ github.workspace }}/expected-source
+          RELEASE_GET_OUTPUT: ${{ runner.temp }}/release-get-proof.json
+        run: node proof-tools/scripts/release-get-proof.mjs
+      - name: Preserve public proof
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-get-proof-${{ matrix.target }}-${{ matrix.revision }}
+          path: ${{ runner.temp }}/release-get-proof.json
+          if-no-files-found: error
+          retention-days: 14
