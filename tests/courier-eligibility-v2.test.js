@@ -5,6 +5,7 @@ import {
   COURIER_ELIGIBILITY_POLICY_VERSION,
   courierEligibilityAssessment,
   courierEligibilityError,
+  courierApprovalExpiry,
   courierEligibilityProfileView
 } from '../courier-eligibility-core.js';
 
@@ -101,14 +102,29 @@ test('expired profile or matching document makes approval expired and unavailabl
   assert.equal(explicitlyExpired.effective_status,'expired');
 });
 
-test('PostgreSQL DATE values remain valid through their recorded expiry day',()=>{
-  const localExpiry=new Date(2026,9,4,0,0,0,0);
-  const midday=localExpiry.getTime()+12*60*60*1000;
-  const result=courierEligibilityAssessment({
-    ...completeProfile,eligibility_expires_at:localExpiry
-  },[{...completeDocument,expiry_date:localExpiry}],{nowMs:midday});
-  assert.equal(result.eligible,true);
-  assert.equal(result.effective_status,'approved');
+test('a midnight authorization expires at exactly the same instant from PostgreSQL and JSON',()=>{
+  const cutoff=new Date('2026-10-05T00:00:00Z');
+  for(const value of [cutoff,cutoff.toISOString()]){
+    const profile={...completeProfile,eligibility_expires_at:value};
+    for(const [offset,eligible] of [[-1,true],[0,false],[18*3600000,false]]){
+      const result=courierEligibilityAssessment(profile,[completeDocument],{nowMs:+cutoff+offset});
+      assert.equal(result.eligible,eligible);
+      assert.equal(result.available,eligible);
+    }
+  }
+});
+
+test('a vehicle document and a newly selected approval day include the entire Philippine day',()=>{
+  const cutoff=Date.parse('2026-10-04T16:00:00Z');
+  assert.equal(courierApprovalExpiry('2026-10-04'),new Date(cutoff).toISOString());
+  assert.equal(courierApprovalExpiry('2026-10-04T00:00:00Z'),'2026-10-04T00:00:00.000Z');
+  assert.throws(()=>courierApprovalExpiry('2026-02-30'));
+  for(const expiry_date of ['2026-10-04',new Date(2026,9,4)]){
+    const document={...completeDocument,expiry_date};
+    const assess=nowMs=>courierEligibilityAssessment(completeProfile,[document],{nowMs});
+    assert.equal(assess(cutoff-1).eligible,true);
+    assert.equal(assess(cutoff).effective_status,'expired');
+  }
 });
 
 test('vehicle evidence must match the approved canonical vehicle class',()=>{

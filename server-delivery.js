@@ -27,6 +27,7 @@ import {
   COURIER_ELIGIBILITY_POLICY_VERSION,
   courierEligibilityAssessment,
   courierEligibilityError,
+  courierApprovalExpiry,
   courierEligibilityProfileView,
   readCourierEligibility,
   reconcileCourierEligibility
@@ -2030,11 +2031,12 @@ app.patch('/api/admin/couriers/:accountId',body,async(req,res,next)=>{
     }
     const afterDocuments=await readCourierEligibility(client,id);
     const nowMs=Date.now();
+    const expiry=courierApprovalExpiry(req.body?.eligibility_expires_at);
     const candidate={
       ...afterDocuments.profile,
       eligibility_status:requestedStatus,
       approved_vehicle_class:approvedVehicle,
-      eligibility_expires_at:req.body?.eligibility_expires_at||null,
+      eligibility_expires_at:expiry,
       approval_note:note,
       eligibility_reviewed_by_account_id:me.account.id,
       eligibility_reviewed_at:new Date(nowMs).toISOString(),
@@ -2059,7 +2061,7 @@ app.patch('/api/admin/couriers/:accountId',body,async(req,res,next)=>{
              updated_at=NOW()
        WHERE account_id=$8 RETURNING *
     `,[
-      finalStatus,approvedVehicle,req.body?.eligibility_expires_at||null,note,me.account.id,
+      finalStatus,approvedVehicle,expiry,note,me.account.id,
       COURIER_ELIGIBILITY_POLICY_VERSION,candidateAssessment.can_approve,id
     ]);
     if(finalStatus!=='approved'||!candidateAssessment.can_approve){
