@@ -1512,7 +1512,31 @@ function bindCatalogCreate(inventory=[],schema=merchantCatalogSchema){
     }catch(error){if(msg)msg.textContent=error.message}
   };
 }
+let catalogEditorGeneration=0,catalogEditorRequest=null;
+function catalogEditorId(value){
+  if(typeof value!=='number'&&(typeof value!=='string'||!/^[1-9][0-9]*$/.test(value)))return null;
+  const id=Number(value);return Number.isSafeInteger(id)&&id>0?id:null;
+}
+function catalogEditorNodesCurrent(request){return Boolean(request&&document.getElementById('catalogEditorBackdrop')===request.backdrop&&document.getElementById('catalogEditorPanel')===request.panel)}
+function discardCatalogEditorRead(request){if(catalogEditorRequest===request&&request.generation===catalogEditorGeneration){catalogEditorGeneration++;catalogEditorRequest=null}}
+function catalogEditorOwnerCurrent(request){
+  return Boolean(request&&catalogEditorRequest===request&&request.generation===catalogEditorGeneration
+    &&merchantMarketSurface==='catalog'&&merchantMarketContext===request.context
+    &&request.businessId===merchantMarketContext?.businessId&&merchantMarketContextCurrent()
+    &&sameMerchantMarketIdentity(request.owner,merchantMarketIdentity())
+    &&marketWorkspace&&document.getElementById('marketWorkspace')===marketWorkspace&&!marketWorkspace.classList.contains('hidden')
+    &&catalogEditorNodesCurrent(request)&&!request.backdrop.classList.contains('hidden'));
+}
+function catalogEditorReadCurrent(request){
+  // A superseded read must not close or clear the editor that replaced it.
+  if(catalogEditorRequest!==request||request.generation!==catalogEditorGeneration)return false;
+  if(!catalogEditorNodesCurrent(request)){discardCatalogEditorRead(request);return false}
+  if(document.hidden||!catalogEditorOwnerCurrent(request)){closeCatalogEditor();return false}
+  return true;
+}
 function closeCatalogEditor(){
+  catalogEditorGeneration++;catalogEditorRequest=null;
+  const panel=document.getElementById('catalogEditorPanel');if(panel)panel.innerHTML='';
   const backdrop=document.getElementById('catalogEditorBackdrop');
   backdrop?.classList.add('hidden');
   if(document.getElementById('checkoutBackdrop')?.classList.contains('hidden')!==false&&document.getElementById('productDetailBackdrop')?.classList.contains('hidden')!==false)document.body.style.overflow='';
@@ -1582,13 +1606,26 @@ function catalogEditorMarkup(data){
     '</form>';
 }
 async function openCatalogEditor(productId){
+  const id=catalogEditorId(productId);
+  if(!id||merchantMarketSurface!=='catalog'||!merchantMarketVisible()||!merchantMarketContextCurrent()){
+    if(catalogEditorRequest&&!catalogEditorNodesCurrent(catalogEditorRequest))discardCatalogEditorRead(catalogEditorRequest);
+    else if(catalogEditorRequest&&!catalogEditorOwnerCurrent(catalogEditorRequest))closeCatalogEditor();
+    return;
+  }
   ensureMarket();
   const backdrop=document.getElementById('catalogEditorBackdrop'),panel=document.getElementById('catalogEditorPanel');
   if(!backdrop||!panel)return;
+  const businessId=catalogEditorId(merchantMarketContext?.businessId);if(!businessId)return;
+  const request={generation:++catalogEditorGeneration,context:merchantMarketContext,owner:merchantMarketIdentity(),
+    businessId,productId:id,backdrop,panel,pending:true};
+  catalogEditorRequest=request;
   panel.innerHTML='<div class="marketEmpty">Loading product editor…</div>';
   backdrop.classList.remove('hidden');document.body.style.overflow='hidden';
   try{
-    const data=await mapi('/api/merchant/catalog-v3/products/'+Number(productId)+'/editor');
+    const data=await mapi('/api/merchant/catalog-v3/products/'+request.productId+'/editor');
+    if(!catalogEditorReadCurrent(request))return;
+    if(catalogEditorId(data?.product?.id)!==request.productId||catalogEditorId(data?.product?.business_id)!==request.businessId)
+      throw new Error('The product editor response could not be confirmed. Open the product again.');
     const p=data.product||{},schema=data.schema||{},originalAttrs={...(data.catalog_attributes||{})},originalCategory=p.catalog_category_code||catalogDefaultCategoryForKind(p.product_kind);
     panel.innerHTML=catalogEditorMarkup(data);
     document.getElementById('catalogEditorClose').onclick=closeCatalogEditor;
@@ -1645,9 +1682,10 @@ async function openCatalogEditor(productId){
       }catch(error){if(message)message.textContent=error.message;if(save)save.disabled=false}
     };
   }catch(error){
+    if(!catalogEditorReadCurrent(request))return;
     panel.innerHTML='<div class="catalogEditorTop"><div><h2>Product editor</h2></div><button type="button" id="catalogEditorClose" aria-label="Close">×</button></div><div class="marketEmpty">'+mh(error.message)+'</div>';
     document.getElementById('catalogEditorClose').onclick=closeCatalogEditor;
-  }
+  }finally{request.pending=false}
 }
 
 function bindStoreForm(){const f=document.getElementById('merchantStoreForm');if(!f)return;f.onsubmit=async e=>{e.preventDefault();const msg=document.getElementById('storeMessage');msg.textContent='';try{const businessId=Number(document.getElementById('storeBusinessId').value);const compare=document.getElementById('storeCompare');const initial=compare?.dataset?.initialConsent;const comparisonUpdate=(initial==='true'||initial==='false')&&Boolean(compare.checked)!==(initial==='true');await mapi('/api/merchant/storefront',{method:'PUT',body:JSON.stringify({business_id:businessId,store_name:document.getElementById('storeName').value,description:document.getElementById('storeDescription').value,merchant_domain:document.getElementById('storeDomain').value,publication_status:document.getElementById('storeStatus').value,pickup_address:document.getElementById('storeAddress').value,presence_type:document.getElementById('storePresence')?.value||'online',public_location_enabled:Boolean(document.getElementById('storePublicLocation')?.checked),location_label:document.getElementById('storeLocationLabel')?.value||'',finding_instructions:document.getElementById('storeFinding')?.value||'',opening_hours_text:document.getElementById('storeOpeningHours')?.value||'',pickup_lat:document.getElementById('storeLat')?.value||null,pickup_lng:document.getElementById('storeLng')?.value||null,opening_status:document.getElementById('storeOpening').value,preparation_eta_minutes:Number(document.getElementById('storeEta').value),pickup_enabled:document.getElementById('storePickup').checked,delivery_enabled:document.getElementById('storeDelivery').checked,cash_enabled:document.getElementById('storeCash').checked,online_enabled:document.getElementById('storeOnline').checked,public_reputation_enabled:document.getElementById('storeReputation').checked,price_comparison_enabled:comparisonUpdate?Boolean(compare.checked):undefined,price_comparison_expected_version:comparisonUpdate&&Boolean(compare.checked)?compare?.dataset?.initialVersion:undefined,logo_data_url:document.getElementById('storeLogoData')?.value||merchantStore?.logo_data_url||''})});document.dispatchEvent(new CustomEvent('abl:merchant-storefront-saved',{detail:{businessId}}));mtoast('Storefront saved.');await renderMerchantStore()}catch(err){msg.textContent=err.message}}}
@@ -1678,6 +1716,8 @@ function observeMarket(){
   document.addEventListener('abl:merchant-today-data',reconcileMerchantMarketBusiness,{passive:true});
   document.addEventListener('abl:auth-expired',()=>{invalidateMerchantMarket({hide:true,resetFilters:true});marketMe=null},{passive:true});
   document.addEventListener('visibilitychange',()=>{
+    if(catalogEditorRequest&&!catalogEditorNodesCurrent(catalogEditorRequest))discardCatalogEditorRead(catalogEditorRequest);
+    if(catalogEditorRequest&&((document.hidden&&catalogEditorRequest.pending)||!catalogEditorOwnerCurrent(catalogEditorRequest)))closeCatalogEditor();
     if(!merchantMarketSurface)return;
     if(document.hidden){
       if(!merchantMarketContextCurrent())invalidateMerchantMarket({hide:true,resetFilters:true});

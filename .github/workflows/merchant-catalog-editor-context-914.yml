@@ -1,0 +1,144 @@
+name: Merchant Catalog editor context exact-head 914
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - public/marketplace-ui.js
+      - public/marketplace.css
+      - tests/merchant-catalog-editor-context-914.test.js
+      - tests/helpers/merchant-catalog-context-912-harness.js
+      - scripts/merchant-catalog-editor-context-browser-914.mjs
+      - .github/workflows/merchant-catalog-editor-context-914.yml
+  workflow_dispatch:
+    inputs:
+      verify_preview:
+        description: Verify fixed Preview public assets before synthetic component tests.
+        required: false
+        default: false
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  source-and-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prove literal source and native Chrome
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          node --version
+          google-chrome --version
+          node --check public/marketplace-ui.js
+          node --check tests/helpers/merchant-catalog-context-912-harness.js
+          node --check tests/merchant-catalog-editor-context-914.test.js
+          node --check scripts/merchant-catalog-editor-context-browser-914.mjs
+      - name: Prove original source fails the privacy-order regression
+        run: |
+          git show 1eb997e93f7f24bf0123702de8597135a3675657:public/marketplace-ui.js > "$RUNNER_TEMP/catalog-editor-original-914.js"
+          test "$(git hash-object "$RUNNER_TEMP/catalog-editor-original-914.js")" = f47ea7122817873541bb1b3bf229daaa7300708b
+          set +e
+          ABL_CATALOG_SOURCE="$RUNNER_TEMP/catalog-editor-original-914.js" node --test --test-reporter=tap --test-name-pattern='current editor survives old (success|error)' tests/merchant-catalog-editor-context-914.test.js > "$RUNNER_TEMP/catalog-editor-original-914.log" 2>&1
+          result=$?
+          set -e
+          test "$result" -ne 0
+          grep -q 'current editor remains visible' "$RUNNER_TEMP/catalog-editor-original-914.log"
+          grep -q 'PRIVATE_OLD_PRODUCT' "$RUNNER_TEMP/catalog-editor-original-914.log"
+          grep -q 'OLD_EDITOR_FAILURE' "$RUNNER_TEMP/catalog-editor-original-914.log"
+          grep -q '# fail 2' "$RUNNER_TEMP/catalog-editor-original-914.log"
+          echo 'Original source failed both semantic stale-data regressions as required.'
+      - name: Verify opt-in Preview assets
+        if: >-
+          ${{ (github.event_name == 'workflow_dispatch' && inputs.verify_preview == true) ||
+              (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+               github.event.label.name == 'status:preview-qa' && github.event.pull_request.head.ref == 'fix/merchant-catalog-editor-context-914' &&
+               github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {appendFileSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+          import {join} from 'node:path';
+
+          const origin=new URL('https://preview.caliof.com'),expectedSha=process.env.EXPECTED_SHA;
+          assert.ok(/^[a-f0-9]{40}$/.test(expectedSha||''),'An exact 40-character checkout SHA is required.');
+
+          async function publicBytes(path,limit,contentTypes){
+            const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
+            try{
+              const response=await fetch(new URL(path,origin),{
+                method:'GET',redirect:'error',credentials:'omit',cache:'no-store',signal:controller.signal,
+                headers:{Accept:contentTypes.join(', '),'Cache-Control':'no-cache'}
+              });
+              assert.ok(response.status===200,'Preview '+path+' must return HTTP 200.');
+              const type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+              assert.ok(contentTypes.includes(type),'Unexpected content type for Preview '+path+'.');
+              const length=response.headers.get('content-length');
+              assert.ok(length===null||(/^\d+$/.test(length)&&BigInt(length)<=BigInt(limit)),
+                'Preview '+path+' exceeds the response size limit.');
+              assert.ok(response.body,'Preview '+path+' has no response body.');
+              const chunks=[];let size=0;
+              for await(const chunk of response.body){
+                size+=chunk.byteLength;
+                assert.ok(size<=limit,'Preview '+path+' exceeds the response size limit.');
+                chunks.push(Buffer.from(chunk));
+              }
+              assert.ok(size>0,'Preview '+path+' returned an empty response.');
+              return Buffer.concat(chunks,size);
+            }finally{clearTimeout(timer);controller.abort()}
+          }
+          async function previewRevision(){
+            const bytes=await publicBytes('/health',32*1024,['application/json']);
+            let health;
+            try{health=JSON.parse(bytes.toString('utf8'))}catch{throw new Error('Preview health did not return valid JSON.')}
+            assert.ok(health?.ok===true&&health?.db===true&&health?.deployment?.environment==='qa',
+              'The Preview target must report healthy QA status.');
+            assert.ok(health.deployment.revision===expectedSha.slice(0,12),
+              'Preview revision must match the exact checkout SHA prefix.');
+            return {environment:'qa',revision:health.deployment.revision};
+          }
+
+          const before=await previewRevision();
+          const assets=[
+            {path:'/marketplace-ui.js',file:'public/marketplace-ui.js',limit:512*1024,types:['application/javascript','text/javascript']},
+            {path:'/marketplace.css',file:'public/marketplace.css',limit:256*1024,types:['text/css']}
+          ];
+          const downloaded=[];
+          for(const asset of assets){
+            const expected=readFileSync(asset.file),bytes=await publicBytes(asset.path,asset.limit,asset.types);
+            assert.ok(bytes.equals(expected),'Preview '+asset.path+' bytes differ from the exact checkout.');
+            downloaded.push({...asset,bytes,sha256:createHash('sha256').update(bytes).digest('hex')});
+          }
+          const after=await previewRevision();
+          const directory=mkdtempSync(join(process.env.RUNNER_TEMP,'catalog-editor-preview-914-'));
+          for(const asset of downloaded)writeFileSync(join(directory,asset.path.slice(1)),asset.bytes);
+          const evidence={event:'preview_assets_verified',expected_sha:expectedSha,origin:origin.origin,
+            deployment_before:before,deployment_after:after,
+            assets:downloaded.map(asset=>({path:asset.path,bytes:asset.bytes.length,sha256:asset.sha256,matches_checkout:true})),
+            scope:'Public deployed component bytes; subsequent browser requests use synthetic transport.'};
+          writeFileSync(join(directory,'preview-assets-evidence.json'),JSON.stringify(evidence)+'\n');
+          appendFileSync(process.env.GITHUB_ENV,'ABL_CATALOG_SOURCE='+join(directory,'marketplace-ui.js')+'\n'
+            +'ABL_CATALOG_CSS='+join(directory,'marketplace.css')+'\n'+'ABL_CATALOG_PREVIEW_BYTES=1\n');
+          console.log(JSON.stringify(evidence));
+          NODE
+      - name: Whole-source private context and existing lifecycle contracts
+        run: node --test tests/merchant-catalog-editor-context-914.test.js tests/merchant-catalog-context-912.test.js tests/profile-state-lifecycle.test.js
+      - name: Actual Chrome DOM with synthetic GET-only transport
+        run: node scripts/merchant-catalog-editor-context-browser-914.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: merchant-catalog-editor-context-914-${{ github.event.pull_request.head.sha || github.sha }}
+          path: artifacts/catalog-editor-context-914
+          if-no-files-found: ignore
+          retention-days: 7
