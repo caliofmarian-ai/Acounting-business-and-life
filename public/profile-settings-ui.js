@@ -278,7 +278,7 @@ function settingsMoneyControls(config,{locked,buttonDisabled,label,fields}={}){
   const button=document.getElementById(config.button);
   if(button){button.disabled=buttonDisabled;button.textContent=label||config.action}
 }
-function renderSettingsMoneyIntent(kind,freshForm=false){
+function syncSettingsMoneyIntentControls(kind,freshForm=false){
   const config=SETTINGS_MONEY_FORMS[kind];
   if(!document.getElementById(config.form)||!settingsRequestIsCurrent(captureSettingsRequest()))return;
   reconcileSettingsMoneyActor();
@@ -339,11 +339,11 @@ function settingsBudgetAcknowledged(row,intent){
 async function submitSettingsMoneyIntent(kind,readInstruction,acknowledged,successMessage){
   const context=captureSettingsRequest(),config=SETTINGS_MONEY_FORMS[kind];
   if(!settingsRequestIsCurrent(context)||!reconcileSettingsMoneyActor())return;
-  if(settingsMoneyReviews.has(kind)){renderSettingsMoneyIntent(kind);return}
+  if(settingsMoneyReviews.has(kind)){syncSettingsMoneyIntentControls(kind);return}
   const status=document.getElementById(config.status);
   let intent=settingsMoneyIntents.get(kind);
   if(intent&&(intent.busy||intent.state==='acknowledged'||!settingsMoneyScopeMatches(intent))){
-    renderSettingsMoneyIntent(kind);return;
+    syncSettingsMoneyIntentControls(kind);return;
   }
   if(!intent){
     try{
@@ -358,7 +358,7 @@ async function submitSettingsMoneyIntent(kind,readInstruction,acknowledged,succe
     }catch(error){if(status)status.textContent=error.message;return}
   }
   intent.busy=true;intent.state='pending';intent.message=config.busy;
-  renderSettingsMoneyIntent(kind);
+  syncSettingsMoneyIntentControls(kind);
   let result;
   try{
     result=await sapi(intent.path,{method:'POST',headers:{'Idempotency-Key':intent.key},body:intent.body});
@@ -379,7 +379,7 @@ async function submitSettingsMoneyIntent(kind,readInstruction,acknowledged,succe
     return;
   }finally{
     intent.busy=false;
-    if(settingsMoneyIntents.get(kind)===intent)renderSettingsMoneyIntent(kind);
+    if(settingsMoneyIntents.get(kind)===intent)syncSettingsMoneyIntentControls(kind);
   }
   if(!settingsRequestIsCurrent(context))return;
   stoast(intent.message);
@@ -510,7 +510,7 @@ function bindSettings(){
     document.getElementById(config.review).hidden=true;
     document.getElementById(config.status).textContent='Enter a new instruction only after checking the earlier result.';
   });
-  renderSettingsMoneyIntent('fund',true);renderSettingsMoneyIntent('budget',true);
+  syncSettingsMoneyIntentControls('fund',true);syncSettingsMoneyIntentControls('budget',true);
 }
 function renderAccountMoneySettings(){if(!settingsData||!ensureSettingsWorkspace())return;settingsViewRevision+=1;settingsSearchGeneration+=1;settingsWorkspace.innerHTML='<div class="settingsHeader"><button class="settingsBack" type="button" id="settingsBack">‹</button><div><h1>Money &amp; Banking</h1><p>Shared external payment identity and payout destinations for your personal account.</p></div></div>'+accountMoneySettingsCard();bindSettings()}
 function renderSettingsLoading(){
