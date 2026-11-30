@@ -2,7 +2,7 @@ let marketMe=null,marketWorkspace=null,marketMode='food',currentStore=null,baske
 let merchantCatalogSchema=null;
 // Private Catalog/Storefront reads share one workspace and one current owner.
 // The opaque session marker stays in page memory; it is never persisted.
-let merchantMarketGeneration=0,merchantMarketSurface=null,merchantMarketRead=null,merchantMarketContext=null;
+let merchantMarketGeneration=0,merchantMarketSurface=null,merchantMarketRead=null,merchantMarketContext=null,merchantMarketFilterContext=null;
 function merchantMarketIdentity(){
   const state=window.BusinessLifeProfileState;
   return{accountId:Number(state?.accountId??state?.snapshot?.account?.id),session:window.ABLSession?.csrfToken?.(),
@@ -21,19 +21,28 @@ function merchantMarketContextCurrent(){
   return Boolean(context&&validMerchantMarketIdentity(owner)&&sameMerchantMarketIdentity(context.owner,owner)
     &&(selected===null?context.selectedBusinessId===null:context.businessId===null||context.businessId===selected));
 }
+function resetMerchantMarketFilters(){
+  retailCatalogState={q:'',category:'',status:'all',stock:'all',media:'all',collection_id:'',offset:0,limit:50};
+  merchantMarketFilterContext=null;
+}
+function reconcileMerchantMarketFilters(){
+  const owner=merchantMarketIdentity(),context=merchantMarketFilterContext;
+  if(context&&(!validMerchantMarketIdentity(owner)||!sameMerchantMarketIdentity(context.owner,owner)||context.businessId!==merchantMarketBusiness()))resetMerchantMarketFilters();
+}
 function invalidateMerchantMarket({leave=true,hide=false,resetFilters=false}={}){
   const wasPrivate=Boolean(merchantMarketSurface);
   merchantMarketGeneration++;merchantMarketRead=null;merchantStore=null;merchantCatalogSchema=null;
   if(wasPrivate){stopRetailCatalogScanner();closeCatalogEditor();retailCatalogSelection.clear();if(marketWorkspace)marketWorkspace.innerHTML=''}
-  if(resetFilters)retailCatalogState={q:'',category:'',status:'all',stock:'all',media:'all',collection_id:'',offset:0,limit:50};
+  if(resetFilters)resetMerchantMarketFilters();
   if(leave){merchantMarketSurface=null;merchantMarketContext=null}
   if(hide&&wasPrivate)marketWorkspace?.classList.add('hidden');
 }
 function activateMerchantMarket(surface){
-  invalidateMerchantMarket();
+  reconcileMerchantMarketFilters();invalidateMerchantMarket();
   const owner=merchantMarketIdentity();if(!validMerchantMarketIdentity(owner))return false;
   const businessId=merchantMarketBusiness();
   merchantMarketSurface=surface;merchantMarketContext={owner,businessId,selectedBusinessId:businessId};
+  merchantMarketFilterContext={owner,businessId};
   return true;
 }
 function beginMerchantMarketRead(surface){
@@ -59,9 +68,10 @@ function bindMerchantMarketBusiness(request,store){
   const businessId=Number(store?.business_id);
   if(!Number.isSafeInteger(businessId)||businessId<1)throw new Error('Choose a Merchant business before opening this workspace.');
   if(!merchantMarketReadCurrent(request,businessId))return false;
-  request.businessId=businessId;merchantMarketContext.businessId=businessId;return true;
+  request.businessId=businessId;merchantMarketContext.businessId=businessId;merchantMarketFilterContext={owner:request.owner,businessId};return true;
 }
 function reconcileMerchantMarketBusiness(){
+  reconcileMerchantMarketFilters();
   if(!merchantMarketSurface)return;
   if(!validMerchantMarketIdentity(merchantMarketIdentity())||!sameMerchantMarketIdentity(merchantMarketContext?.owner,merchantMarketIdentity())){
     invalidateMerchantMarket({hide:true,resetFilters:true});return;
@@ -898,8 +908,8 @@ async function submitCheckout(e){
 }
 
 function announceMerchantMarketSurface(surface){document.dispatchEvent(new CustomEvent('abl:marketplace-merchant-surface',{detail:{surface}}))}
-async function openMerchantStore(){if(!validMerchantMarketIdentity(merchantMarketIdentity()))return;ensureMarket();if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}document.getElementById('basketBar').classList.add('hidden');if(!activateMerchantMarket('storefront'))return;announceMerchantMarketSurface('storefront');await renderMerchantStore()}
-async function openMerchantCatalog(){if(!validMerchantMarketIdentity(merchantMarketIdentity()))return;ensureMarket();if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}document.getElementById('basketBar').classList.add('hidden');if(!activateMerchantMarket('catalog'))return;announceMerchantMarketSurface('catalog');await renderMerchantCatalog()}
+async function openMerchantStore(){if(!validMerchantMarketIdentity(merchantMarketIdentity())){invalidateMerchantMarket({hide:true,resetFilters:true});return}ensureMarket();if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}document.getElementById('basketBar').classList.add('hidden');if(!activateMerchantMarket('storefront'))return;announceMerchantMarketSurface('storefront');await renderMerchantStore()}
+async function openMerchantCatalog(){if(!validMerchantMarketIdentity(merchantMarketIdentity())){invalidateMerchantMarket({hide:true,resetFilters:true});return}ensureMarket();if(!window.BusinessLifeShell?.openFeatureWorkspace?.('marketWorkspace')){hideBase();marketWorkspace.classList.remove('hidden')}document.getElementById('basketBar').classList.add('hidden');if(!activateMerchantMarket('catalog'))return;announceMerchantMarketSurface('catalog');await renderMerchantCatalog()}
 async function renderMerchantStore(){const request=beginMerchantMarketRead('storefront');if(!request)return;marketWorkspace.innerHTML=marketHeader('Storefront','Public shop settings only')+'<div class="marketEmpty">Loading storefront settings…</div>';bindBack();try{const store=await mapi('/api/merchant/storefront?include_products=false');if(!bindMerchantMarketBusiness(request,store))return;merchantStore=store;marketWorkspace.innerHTML=marketHeader('Storefront','How your shop appears and operates for customers')+merchantReadinessForm(merchantStore)+storeForm(merchantStore)+`<section class="merchantStoreCard catalogBoundaryNote"><strong>Products are managed in Catalog</strong><p>Add, import, publish, hide and manage product images from Catalog. Storefront contains only store-level settings.</p><button type="button" class="importProducts" id="openCatalogFromStorefront">Open Catalog</button></section>`;bindBack();bindMerchantReadiness(merchantStore);upgradeStorefrontFormV2(merchantStore);bindStoreForm();bindStorefrontV2Controls(merchantStore);document.getElementById('openCatalogFromStorefront')?.addEventListener('click',openMerchantCatalog)}catch(e){if(!merchantMarketReadCurrent(request))return;marketWorkspace.innerHTML=marketHeader('Storefront','Marketplace settings')+`<div class="marketEmpty">${mh(e.message)}</div>`;bindBack()}}
 function retailCatalogQuery(store=merchantStore,instruction=retailCatalogState){
   const p=new URLSearchParams();
@@ -1650,6 +1660,7 @@ function applyMarketState(detail){const state=detail?.snapshot?detail:window.Bus
 async function decorateMarket(detail){if(!ensureMarket()||!mtok())return;const state=detail?.snapshot?detail:window.BusinessLifeProfileState;applyMarketState(state);if(!marketMe)return;const role=state?.surface==='profile'?state.activeRole:null;const hub=document.getElementById('roleHub');if(hub&&role==='customer'){const tiles=[...hub.querySelectorAll('[data-hub-feature="Marketplace"]')];if(tiles[0])tiles[0].onclick=()=>openMarketplace('food');if(tiles[1])tiles[1].onclick=()=>openMarketplace('non_food');const platform=hub.querySelector('[data-hub-feature="Platform Store"]');if(platform)platform.onclick=showPlatformStore}}
 function observeMarket(){
   document.addEventListener('abl:profile-state',e=>{
+    reconcileMerchantMarketFilters();
     if(merchantMarketSurface&&!merchantMarketContextCurrent())invalidateMerchantMarket({hide:true,resetFilters:true});
     decorateMarket(e.detail).catch(()=>{});
   },{passive:true});
@@ -1665,9 +1676,6 @@ function observeMarket(){
     if(!merchantMarketVisible()||!merchantMarketContextCurrent()){invalidateMerchantMarket({hide:true,resetFilters:true});return}
     (merchantMarketSurface==='catalog'?renderMerchantCatalog():renderMerchantStore()).catch(()=>{});
   },{passive:true});
-  if(typeof MutationObserver==='function'&&marketWorkspace)new MutationObserver(()=>{
-    if(merchantMarketSurface&&marketWorkspace.classList.contains('hidden'))invalidateMerchantMarket();
-  }).observe(marketWorkspace,{attributes:true,attributeFilter:['class']});
 }
 async function boot(){ensureMarket();observeMarket();await decorateMarket(window.BusinessLifeProfileState)}
 window.BusinessLifeMarketplace=Object.freeze({openMerchantStore,openMerchantCatalog,openMarketplace,showPlatformStore,renderPublicStoreMap});
