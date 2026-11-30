@@ -40,7 +40,7 @@ export async function runLiveCallQa({pool,base,secret,env,email,qaAccountSession
     assert(start.status===200&&typeof start.json.ticket==='string','QA voice ticket unavailable.');
     const endpoint=new URL(path,base);endpoint.protocol='ws:';
     socket=new WebSocket(endpoint,{origin:new URL(base).origin});
-    let failure,ready=false,quote,audioBytes=0,audioAtQuote=0,caption='',ended=false,clarification=false;
+    let failure,ready=false,quote,audioBytes=0,audioAtQuote=0,caption='',ended=false,clarification=false,reason='',clarified=false;
     socket.on('error',()=>{failure='QA audio connection failed.';});
     socket.on('close',()=>{ended=true;});
     socket.on('open',()=>socket.send(start.json.ticket));
@@ -51,6 +51,7 @@ export async function runLiveCallQa({pool,base,secret,env,email,qaAccountSession
       if(e.type==='caption')caption=e.text;
       if(e.type==='draft'){
         clarification=Boolean(e.clarify);
+        reason=/^[A-Z_]{1,60}$/.test(e.reason||'')?e.reason:'unspecified';
         quote=clarification?null:e.signed;
         audioAtQuote=audioBytes;
         caption='';
@@ -72,9 +73,19 @@ export async function runLiveCallQa({pool,base,secret,env,email,qaAccountSession
     };
     // Let the first readback finish as a listener would. Barge-in is exercised separately.
     async function hearOrder(quantity,total,amountWords,stage){
-      const deadline=Date.now()+22_000;
+      let deadline=Date.now()+22_000;
       const remaining=()=>Math.max(0,deadline-Date.now());
-      await until(()=>matches(quantity,total),()=>stage+' catalog quantities or total (clarification: '+clarification+')',remaining());
+      await until(()=>matches(quantity,total)||clarification,stage+' catalog quantities or clarification',remaining());
+      if(clarification){
+        assert(!clarified,stage+' requires another clarification: '+reason);
+        await until(()=>audioBytes>audioAtQuote+2400&&Boolean(caption),stage+' audible clarification',remaining());
+        console.log('QA_LIVE_ORDER_CHECK '+stage+'_clarification_'+reason);
+        clarified=true;
+        clarification=false;
+        await speak(socket,stage==='first'?'clarify-open':'correct');
+        deadline=Date.now()+22_000;
+      }
+      await until(()=>matches(quantity,total),()=>stage+' catalog quantities or total (clarification: '+clarification+', reason: '+reason+')',remaining());
       await until(()=>audioBytes>audioAtQuote+2400,stage+' speaker audio after catalog validation',remaining());
       await until(()=>amountWords.test(caption),stage+' spoken peso total',remaining());
       console.log('QA_LIVE_ORDER_CHECK '+stage+'_catalog_audio_and_total_verified');

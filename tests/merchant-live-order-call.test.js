@@ -91,6 +91,28 @@ test('a correction takes priority over an earlier readback during catalog valida
     assert.equal(up.sent.at(-1).response?.tool_choice,'auto');
   }finally{release();client.close();}
 });
+
+test('a clarification reports the retained order so the next voice turn can finish the request',async()=>{
+  const {client,up}=pair({preview:true,apply:async()=>({
+    draft:{customer_name:'Ana',lines:[{line_key:'product:42',name:'Soup',quantity:1,variant_name:'',modifier_names:[]}]},
+    signed:null,needs_clarification:true,question:'Which drink?',reason:'PRODUCT_AMBIGUOUS'
+  })});
+  try{
+    assert.equal(up.sent[0].session.max_output_tokens,320);
+    up.event({type:'input_audio_buffer.committed'});
+    up.event({type:'response.created',response:{id:'ask'}});
+    up.event({type:'response.done',response:{id:'ask',status:'completed',output:[
+      {type:'function_call',name:'update_order',call_id:'ask1',arguments:'{}'}
+    ]}});
+    await tick();
+    const result=JSON.parse(up.sent.at(-2).item.output);
+    assert.equal(result.applied,false);
+    assert.equal(result.previous_customer,'Ana');
+    assert.deepEqual(result.previous_items,[{name:'Soup',quantity:1,variant:'',options:[]}]);
+    assert.equal(client.sent.at(-1).reason,'PRODUCT_AMBIGUOUS');
+    assert.equal(client.sent.at(-1).signed,null);
+  }finally{client.close();}
+});
 test('a reviewed quote always maps to the same submission reference',()=>{
   const ref=liveOrderRequestKey('example');assert.match(ref,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(ref,liveOrderRequestKey('example'));assert.notEqual(ref,liveOrderRequestKey('changed'));
