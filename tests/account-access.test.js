@@ -222,12 +222,12 @@ test('rate error includes bounded retry header',()=>{
 });
 test('public registration is isolated and uses its own 12kb uncompressed parser',async()=>{
   const r=registry(),pool=new MemoryPool();
-  registerPublicAccountAccessRoutes(r.app,{pool,json:r.json.bind(r),secret:()=>secret});
+  registerPublicAccountAccessRoutes(r.app,{pool,json:r.json.bind(r),secret:()=>secret,enabled:()=>true});
   assert.deepEqual(r.jsonOptions,[{limit:'12kb',strict:true,inflate:false,type:'application/json'}]);
   const route=r.routes.find(x=>x.method==='post');
   assert.equal(route.path,'/api/public/account-access');
   const res=response();
-  await route.handlers[3]({body:valid(),socket:{remoteAddress:'192.0.2.1'},headers:{cookie:'expired'}},res,e=>{throw e;});
+  await route.handlers.at(-2)({body:valid(),socket:{remoteAddress:'192.0.2.1'},headers:{cookie:'expired'}},res,e=>{throw e;});
   assert.equal(res.statusCode,202);assert.deepEqual(res.payload,ACCOUNT_ACCESS_ACK);
   assert.equal(r.routes.some(x=>x.path==='/api/support/tickets'),false);
 });

@@ -7,7 +7,7 @@ test('canonical gateway mounts only guest intake before session checks and staff
   const source=read('server-paymongo.js');
   const guest=source.indexOf('registerPublicAccountAccessRoutes(app,'),session=source.indexOf('app.use(sessionSecurityMiddleware);'),staff=source.indexOf('registerStaffAccountAccessRoutes(app,'),body=source.indexOf('app.use(body);');
   assert.ok(guest>0&&guest<session&&session<staff&&staff<body);
-  assert.match(source,/await ensureAccountAccessSchema\(accountAccessPool\)/u);
+  assert.match(source,/if\(accountAccessPublicEnabled\(\)\)await ensureAccountAccessSchema\(accountAccessPool\)/u);
   assert.match(source,/const accountAccessPool=new Pool\([^\n]+max:4,connectionTimeoutMillis:5000/u);
 });
 test('guest form never sends cookies or reads browser session storage',()=>{
@@ -25,6 +25,48 @@ test('public form has explicit limits, labels, disabled no-script submit, Englis
   const html=read('public/account-access/index.html'),js=read('public/account-access/public.js');
   assert.match(html,/maxlength="2000"/u);assert.match(html,/maxlength="254"/u);assert.match(html,/type="submit" disabled/u);assert.match(html,/aria-live="polite"/u);assert.match(html,/<noscript>/u);
   assert.match(js,/'fil-PH'/u);assert.match(js,/'en-PH'/u);assert.doesNotMatch(html,/<input[^>]*type="file"/u);
+});
+
+function publicHarness(){
+  const elements=new Map(),requests=[],data={contact_email:'synthetic@example.test',name:'Synthetic visitor',reason:'sign_in',message:'Synthetic recovery problem for the fixture.',website:''};
+  const get=id=>{
+    if(!elements.has(id))elements.set(id,{textContent:'',value:'',hidden:false,disabled:false,dataset:{},events:new Map(),addEventListener(name,fn){this.events.set(name,fn);},focus(){}});
+    return elements.get(id);
+  };
+  const form=get('access-form');form.hidden=true;form.reportValidity=()=>true;
+  let resets=0;form.reset=()=>{resets++;};
+  const document={getElementById:get,documentElement:{lang:'en-PH'},querySelectorAll:()=>[]};
+  const fetch=(path,init)=>new Promise((resolve,reject)=>requests.push({path,init,resolve,reject}));
+  function FormData(){return Object.entries(data);}
+  vm.runInNewContext(read('public/account-access/public.js'),{document,location:{search:''},fetch,FormData,URLSearchParams,AbortController,setTimeout,clearTimeout},{timeout:1000});
+  const flush=async()=>{for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));};
+  const reply=async(index,payload,status=200)=>{requests[index].resolve({ok:status>=200&&status<300,status,json:async()=>payload});await flush();};
+  return{get,requests,data,reply,resets:()=>resets,submit:()=>form.events.get('submit')({preventDefault(){}}),
+    fail:async index=>{requests[index].reject(new Error('Synthetic offline failure'));await flush();},
+    close:async()=>{for(const request of requests)request.reject(new Error('Synthetic cleanup'));await flush();}};
+}
+test('public form cannot collect or submit while availability is pending, disabled or failed',async()=>{
+  for(const outcome of ['disabled','malformed','failed']){
+    const h=publicHarness();try{
+      assert.equal(h.get('access-form').hidden,true);assert.equal(h.get('send').disabled,true);
+      await h.submit();assert.equal(h.requests.length,1);assert.equal(h.requests[0].path,'/help/account-access/status.json');
+      assert.equal(h.requests[0].init.credentials,'omit');
+      if(outcome==='failed')await h.fail(0);else await h.reply(0,{available:outcome==='disabled'?false:'true'});
+      assert.equal(h.get('access-form').hidden,true);assert.equal(h.get('send').disabled,true);
+      assert.match(h.get('feedback').textContent,/currently unavailable/u);await h.submit();assert.equal(h.requests.length,1);
+    }finally{await h.close();}
+  }
+});
+test('disabling public intake after a draft is entered stops resubmission and retains unsaved text',async()=>{
+  const h=publicHarness();try{
+    await h.reply(0,{available:true});assert.equal(h.get('access-form').hidden,false);assert.equal(h.get('send').disabled,false);
+    const pending=h.submit();assert.equal(h.requests.length,2);
+    assert.equal(JSON.parse(h.requests[1].init.body).message,h.data.message);
+    await h.reply(1,{code:'ACCOUNT_ACCESS_DISABLED'},503);await pending;
+    assert.equal(h.get('send').disabled,true);assert.equal(h.resets(),0);assert.equal(h.get('access-form').hidden,false);
+    assert.match(h.get('feedback').textContent,/No request has been confirmed/u);
+    await h.submit();assert.equal(h.requests.length,2);
+  }finally{await h.close();}
 });
 
 // Execute the actual UI source with deterministic DOM/transport doubles. These

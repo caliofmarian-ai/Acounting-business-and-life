@@ -12,6 +12,7 @@ import https from 'node:https';
 import pg from 'pg';
 
 const revision = process.env.ACCOUNT_ACCESS_BROWSER_REVISION || '';
+const publicEnabled = process.env.ACCOUNT_ACCESS_PUBLIC_ENABLED === '1';
 if (process.env.NODE_ENV !== 'test' || process.env.APP_ENV !== 'test'
   || process.env.PGDATABASE !== 'abl_account_access_browser_ci'
   || process.env.PGHOST !== '127.0.0.1' || process.env.PGPORT !== '5432'
@@ -120,7 +121,9 @@ async function openPrivate(person, id) {
 }
 let requestId, staff;
 try {
-  browser = await chromium.launch({ headless: true, channel: process.env.ACCOUNT_ACCESS_BROWSER_CHANNEL || 'chrome' });
+  browser = await chromium.launch({ headless: true, ...(process.env.ACCOUNT_ACCESS_BROWSER_EXECUTABLE
+    ? { executablePath: process.env.ACCOUNT_ACCESS_BROWSER_EXECUTABLE }
+    : { channel: process.env.ACCOUNT_ACCESS_BROWSER_CHANNEL || 'chrome' }) });
   console.log('Browser ' + browser.version() + '; exact head ' + revision);
   const guest = await context();
   await check('Exact checkout assets, runtime revision and no-store/CSP headers', async () => {
@@ -133,11 +136,63 @@ try {
       assert.match(response.headers()['cache-control'], /no-store/);
       assert.match(response.headers()['content-security-policy'], /frame-ancestors 'none'/);
     }
+    const status = await guest.request.get(origin + '/help/account-access/status.json');
+    assert.deepEqual(await status.json(), { available: publicEnabled });
+    assert.match(status.headers()['cache-control'], /no-store/);
+    if (!publicEnabled) return;
     const page = await newPage(guest); const response = await page.goto(origin + '/help/account-access');
     assert.equal(response.status(), 200); await page.locator('#send:enabled').waitFor(); await noOverflow(page);
     assert.ok((await page.locator('#send').boundingBox()).height >= 44);
     if (evidence) await page.screenshot({ path: join(evidence, 'public-mobile.png'), fullPage: true });
     await page.close();
+  });
+  if (!publicEnabled) {
+    await check('Default-off startup and rejected public bodies never initialize guest request storage', async () => {
+      const tables = async () => (await pool.query("SELECT to_regclass('public.guest_account_access_requests') AS requests, to_regclass('public.guest_account_access_limits') AS limits")).rows[0];
+      assert.deepEqual(await tables(), { requests: null, limits: null });
+      for (const body of ['{malformed', 'x'.repeat(20000)]) {
+        const response = await guest.request.post(origin + '/api/public/account-access', { data: body, headers: { 'Content-Type': 'application/json', 'X-Account-Access-Request': '1' } });
+        assert.equal(response.status(), 503);assert.equal((await response.json()).code, 'ACCOUNT_ACCESS_DISABLED');
+      }
+      assert.deepEqual(await tables(), { requests: null, limits: null });
+    });
+    await check('Default-off Help hides guest request entries and keeps recovery guides available in English and Filipino', async () => {
+      const page = await newPage(guest), privateCalls = [];
+      page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) privateCalls.push(request.url()); });
+      for (const locale of ['en-PH', 'fil-PH']) {
+        for (const path of ['/help', '/help/article/sign-in-recovery', '/help/article/support-and-tickets']) {
+          const status = page.waitForResponse(response => response.url().includes('/help/account-access/status.json'));
+          await page.goto(origin + path + '?lang=' + locale);await status;await settled(page);
+          assert.equal(await page.locator('[data-account-access-entry]:visible').count(), 0);
+          assert.ok(await page.locator('[data-account-access-entry]').count());
+          if (path !== '/help') assert.match(await page.locator('[data-account-access-copy]').textContent(), /currently unavailable|Hindi pa magagamit/);
+          await noOverflow(page);
+        }
+      }
+      assert.deepEqual(privateCalls, []);await page.close();
+    });
+    await check('Default-off canonical and static form paths display guidance with no data-entry controls', async () => {
+      const page = await newPage(guest);
+      for (const path of ['/help/account-access', '/account-access', '/account-access/index.html']) {
+        for (const locale of ['en-PH', 'fil-PH']) {
+          const response = await page.goto(origin + path + '?lang=' + locale);assert.equal(response.status(), 200);
+          assert.equal(await page.locator('form,input,textarea').count(), 0);
+          assert.match(await page.locator('main').textContent(), /currently unavailable|Hindi pa magagamit/);
+          assert.ok(await page.locator('a[href*="/help/article/sign-in-recovery"]').count());
+          assert.ok(await page.locator('a[href*="/help/article/email-verification"]').count());
+          await noOverflow(page);
+          if (evidence && path === '/help/account-access') await page.screenshot({ path: join(evidence, 'unavailable-' + locale + '.png'), fullPage: true });
+        }
+      }
+      await page.close();
+    });
+  } else {
+  await check('Unconfirmed availability keeps the enabled form hidden and prevents data entry', async () => {
+    const page = await newPage(guest);
+    await page.route(origin + '/help/account-access/status.json', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"available":true}' }));
+    await page.goto(origin + '/help/account-access');await waitFeedback(page, 'currently unavailable');
+    assert.equal(await page.locator('#access-form').isVisible(), false);
+    assert.equal(await page.locator('#send').isDisabled(), true);await page.close();
   });
   await check('Real Help routes expose the account-access form without sign-in', async () => {
     const page = await newPage(guest); await page.goto(origin + '/help');
@@ -289,9 +344,10 @@ try {
       assert.equal(await page.locator('#detail').isVisible(), false);
     } finally { release(); await page.close(); }
   });
+  }
   await check('No uncaught browser JavaScript errors in tested real gateway journeys', async () => { assert.deepEqual(browserErrors, []); });
 } finally {
-  const output = { revision, scope: 'Disposable real PostgreSQL/full HTTPS gateway/password-cookie browser acceptance; controlled network delay for the session-race check. Not deployed Preview or Production.', browser: browser?.version() || null, passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed).length, checks: results };
+  const output = { revision, publicEnabled, scope: 'Disposable real PostgreSQL/full HTTPS gateway/password-cookie browser acceptance; controlled network delay for the session-race check. Not deployed Preview or Production.', browser: browser?.version() || null, passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed).length, checks: results };
   if (evidence) writeFileSync(join(evidence, 'result.json'), JSON.stringify(output, null, 2) + '\n');
   for (const ctx of contexts) await ctx.close().catch(() => {});
   if (browser) await browser.close();

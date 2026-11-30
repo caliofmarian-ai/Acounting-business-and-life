@@ -1,4 +1,5 @@
 let supMe=null,supWorkspace=null,supInventory=[],supSupplierSection='Today';
+let supplierWorkspaceGeneration=0,supplierWorkspaceOwned=false,supplierWorkspaceProfileKey=null,supplierWorkspaceBusinessId=null;
 const ptok=()=>window.ABLSession?.authenticated()?'cookie-session':'';
 const ph=v=>String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
 const pphp=v=>new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'}).format(Number(v)||0);
@@ -10,7 +11,7 @@ function ptoast(msg){const t=document.getElementById('roleToast');if(t){t.textCo
 function ensureSup(){const shell=document.getElementById('shell');if(!shell)return false;if(!document.getElementById('supWorkspace')){supWorkspace=document.createElement('section');supWorkspace.id='supWorkspace';supWorkspace.className='supWorkspace hidden';shell.querySelector('.topbar')?.insertAdjacentElement('afterend',supWorkspace)}else supWorkspace=document.getElementById('supWorkspace');if(!document.getElementById('supModalBg')){const b=document.createElement('div');b.id='supModalBg';b.className='supModalBg hidden';b.innerHTML='<section id="supModal" class="supModal"></section>';document.body.appendChild(b);b.onclick=e=>{if(e.target===b)closeSupModal()}}return true}
 function hideSupBase(){closeSupModal();document.querySelectorAll('#shell > .view').forEach(v=>v.classList.add('hidden'));for(const id of ['roleHub','ordersWorkspace','marketWorkspace','servicesWorkspace'])document.getElementById(id)?.classList.add('hidden');document.querySelector('.bottomNav')?.classList.add('hidden');document.getElementById('basketBar')?.classList.add('hidden')}
 function supHeader(title,sub){return `<div class="supHeader"><button class="supBack" type="button">‹</button><div><h1>${ph(title)}</h1><p>${ph(sub)}</p></div></div>`}
-function closeSupWorkspace(){closeSupModal();supWorkspace?.classList.add('hidden');window.BusinessLifeShell?.showActiveWorkspace?.()}
+function closeSupWorkspace(){closeSupModal();invalidateSupplierWorkspace();supWorkspace?.classList.add('hidden');window.BusinessLifeShell?.showActiveWorkspace?.()}
 function bindSupBack(fn=closeSupWorkspace){supWorkspace.querySelector('.supBack').onclick=fn}
 function closeSupModal(){document.getElementById('supModalBg')?.classList.add('hidden');document.body.style.overflow=''}
 function openSupModal(html){document.getElementById('supModal').innerHTML=html;document.getElementById('supModalBg').classList.remove('hidden');document.body.style.overflow='hidden'}
@@ -353,15 +354,19 @@ async function recordExternalRecall(partyId){
     }catch(err){document.getElementById('externalRecallMsg').textContent=err.message}
   };
 }
-async function recordPoInvoice(id,side){
-  openSupModal(`<h2>Record Supplier invoice evidence</h2><p class="supModalIntro">This records the supplier document. It does not record payment and does not automatically make the document BIR-validated.</p><form id="poInvoiceForm" class="supForm"><label>Document number<input id="poInvoiceNumber"></label><label>Document type<select id="poInvoiceKind"><option value="invoice">Invoice</option><option value="sales_invoice">Sales Invoice</option><option value="charge_invoice">Charge Invoice</option><option value="billing_invoice">Billing Invoice</option><option value="other_supplier_document">Other supplier document</option></select></label><div class="supTwo"><label>Issue date<input id="poInvoiceIssue" type="date" required></label><label>Due date (optional)<input id="poInvoiceDue" type="date"></label></div><label>Gross amount ₱<input id="poInvoiceGross" type="number" min="0.01" step="0.01" required></label><label>Reference / file note<input id="poInvoiceRef"></label><div id="poInvoiceMsg" class="fileNote"></div><div class="supTwo"><button type="button" class="supBtn secondary" id="poInvoiceCancel">Cancel</button><button>Save invoice evidence</button></div></form>`);
+async function recordPoInvoice(id,side,businessId){
+  const attachAction=side==='merchant'
+    ?'<button type="submit" class="supBtn secondary" name="action" value="save-and-attach">Save &amp; attach original photo / PDF</button>'
+    :'';
+  openSupModal(`<h2>Record Supplier invoice evidence</h2><p class="supModalIntro">This records the supplier document. It does not record payment and does not automatically make the document BIR-validated. The original scan is stored separately as private purchase evidence.</p><form id="poInvoiceForm" class="supForm"><label>Document number<input id="poInvoiceNumber"></label><label>Document type<select id="poInvoiceKind"><option value="invoice">Invoice</option><option value="sales_invoice">Sales Invoice</option><option value="charge_invoice">Charge Invoice</option><option value="billing_invoice">Billing Invoice</option><option value="other_supplier_document">Other supplier document</option></select></label><div class="supTwo"><label>Issue date<input id="poInvoiceIssue" type="date" required></label><label>Due date (optional)<input id="poInvoiceDue" type="date"></label></div><label>Gross amount ₱<input id="poInvoiceGross" type="number" min="0.01" step="0.01" required></label><label>Reference / file note<input id="poInvoiceRef"></label><div id="poInvoiceMsg" class="fileNote"></div><div class="supTwo"><button type="button" class="supBtn secondary" id="poInvoiceCancel">Cancel</button><button type="submit" name="action" value="save">Save invoice evidence</button></div>${attachAction}</form>`);
   document.getElementById('poInvoiceIssue').value=new Date().toISOString().slice(0,10);
   document.getElementById('poInvoiceCancel').onclick=closeSupModal;
   document.getElementById('poInvoiceForm').onsubmit=async e=>{
     e.preventDefault();
+    const attachOriginal=side==='merchant'&&e.submitter?.value==='save-and-attach';
     try{
       const path=side==='supplier'? `/api/supplier/orders/${id}/invoices`:`/api/procurement/orders/${id}/invoices`;
-      await papi(path,{method:'POST',body:JSON.stringify({
+      const invoice=await papi(path,{method:'POST',body:JSON.stringify({
         document_number:document.getElementById('poInvoiceNumber').value,
         document_kind:document.getElementById('poInvoiceKind').value,
         issue_date:document.getElementById('poInvoiceIssue').value,
@@ -370,8 +375,41 @@ async function recordPoInvoice(id,side){
         evidence_reference:document.getElementById('poInvoiceRef').value
       })});
       closeSupModal();ptoast('Supplier invoice evidence recorded.');
-      if(side==='merchant')await renderMerchantProcurement();else await renderSupplierWorkspace(supSupplierSection);
-    }catch(err){document.getElementById('poInvoiceMsg').textContent=err.message}
+      if(side==='merchant'){
+        await renderMerchantProcurement().catch(()=>{});
+        if(attachOriginal){
+          const invoiceId=Number(invoice?.id),expectedBusinessId=Number(businessId);
+          const open=window.BusinessLifePurchaseDocuments?.open;
+          if(!Number.isSafeInteger(invoiceId)||invoiceId<1||!Number.isSafeInteger(expectedBusinessId)||
+            expectedBusinessId<1||Number(invoice?.business_id)!==expectedBusinessId||typeof open!=='function'){
+            ptoast('Invoice saved. The original file could not be attached automatically; open Purchase receipts from Stock and link it later.');
+            return;
+          }
+          const opened=await open({
+            expectedBusinessId,
+            prefill:{
+              document_kind:'invoice',
+              issue_date:String(invoice.issue_date||'').slice(0,10),
+              issuer_name:'',
+              document_number:String(invoice.document_number||''),
+              gross_amount:String(invoice.gross_amount??''),
+              note:''
+            },
+            links:[
+              {kind:'purchase_order',id:Number(id)},
+              {kind:'supplier_invoice',id:invoiceId}
+            ],
+            linkSummary:'Supplier invoice #'+invoiceId+' and PO #'+Number(id)
+          });
+          if(!opened)ptoast('Invoice saved, but the original attachment dialog did not open. Open Purchase receipts from Stock to attach it later.');
+        }
+      }else{
+        await renderSupplierWorkspace(supSupplierSection);
+      }
+    }catch(err){
+      const msg=document.getElementById('poInvoiceMsg');
+      if(msg)msg.textContent=err.message;
+    }
   };
 }
 function supplierPriceLine(item){
@@ -388,7 +426,7 @@ async function viewPo(id,side){
   openSupModal(`<h2>${ph(p.po_number)} • ${ph(pnice(p.status))}</h2><div class="supList">${p.items.map(i=>`<div class="supRow"><div><strong>${ph(i.name_snapshot)}</strong><small>${Number(i.ordered_packs)} ${ph(i.unit_name_snapshot)} ordered • ${pphp(i.price_per_pack_snapshot)} each</small><div class="supMeta"><span>Confirmed ${Number(i.confirmed_packs??i.ordered_packs)}</span><span>Received ${Number(i.received_packs)}</span><span>${ph(pnice(i.handling_mode_snapshot||'sealed_resale'))}</span>${i.legacy_inventory_name?`<span class="ok">→ ${ph(i.legacy_inventory_name)}</span>`:''}</div></div></div>`).join('')}</div>
   ${s?`<details class="supNestedDetails" open><summary>Commercial position</summary><div class="supMeta" style="margin-top:10px"><span>PO ${pphp(s.expected_total)}</span><span>Received ${pphp(s.received_total)}</span><span>Invoiced ${pphp(s.invoice_total)}</span><span>Paid ${pphp(s.paid_amount)}</span><span>Credits ${pphp(s.confirmed_credits)}</span><span class="${s.outstanding>0?'pending':'ok'}">Outstanding ${pphp(s.outstanding)}</span>${s.overdue?'<span class="pending">Overdue</span>':''}</div>${s.invoice_vs_received_variance!=null&&Math.abs(Number(s.invoice_vs_received_variance))>0.009?`<p class="supCodeHelp">Invoice vs received variance: ${pphp(s.invoice_vs_received_variance)}. Review before paying.</p>`:''}</details>`:''}
   <div class="supInlineActions" style="margin-top:12px"><button class="supBtn" id="poRecordInvoice">Record invoice</button><button class="supBtn secondary" id="poClose">Close</button></div>`);
-  document.getElementById('poRecordInvoice').onclick=()=>recordPoInvoice(id,side);
+  document.getElementById('poRecordInvoice').onclick=()=>recordPoInvoice(id,side,p.business_id);
   document.getElementById('poClose').onclick=closeSupModal;
 }
 async function receivePo(id){
@@ -662,25 +700,84 @@ function supplierOrdersPanel(pos,section){
       :['Fulfilment','Track ready-for-pickup, supplier delivery and Merchant receipt states.','No purchase orders are currently in fulfilment.'];
   return `<section class="supCard"><h2>${copy[0]}</h2><p>${copy[1]}</p><div class="supList">${rows.length?rows.map(poCardSupplier).join(''):`<div class="supEmpty">${copy[2]}</div>`}</div></section>`;
 }
+function supplierProfileContext(state=window.BusinessLifeProfileState){
+  return JSON.stringify([state?.accountId??state?.snapshot?.account?.id??null,state?.surface,state?.activeRole,state?.navigationEpoch]);
+}
+function supplierProfileIsActive(){
+  const state=window.BusinessLifeProfileState;
+  return Boolean(ptok()&&state?.surface==='profile'&&state.activeRole==='supplier');
+}
+function supplierExactBusinessId(value){
+  if(typeof value==='number')return Number.isSafeInteger(value)&&value>0?value:null;
+  if(typeof value!=='string'||!/^[1-9]\d*$/.test(value))return null;
+  const id=Number(value);
+  return Number.isSafeInteger(id)?id:null;
+}
+function currentSupplierBusinessId(){
+  const state=window.BusinessLifeAccounting?.getState?.();
+  return state?.role==='supplier'?supplierExactBusinessId(state.activeBusinessId):null;
+}
+function invalidateSupplierWorkspace(){supplierWorkspaceGeneration+=1;supplierWorkspaceOwned=false}
+// Private Supplier panels and PO notes must not outlive the authenticated
+// account/profile context that produced them, even when the DOM stays mounted.
+function clearSupplierPrivateSurface(){
+  invalidateSupplierWorkspace();
+  closeSupModal();
+  const modal=document.getElementById('supModal');
+  if(modal)modal.innerHTML='';
+  if(supWorkspace){
+    supWorkspace.innerHTML='';
+    supWorkspace.classList.add('hidden');
+  }
+  supInventory=[];
+  supplierWorkspaceBusinessId=null;
+}
+function beginSupplierWorkspaceRequest(){
+  if(!supplierProfileIsActive()){clearSupplierPrivateSurface();return null;}
+  if(!supWorkspace||supWorkspace.classList.contains('hidden'))return null;
+  supplierWorkspaceOwned=true;
+  supplierWorkspaceProfileKey=supplierProfileContext();
+  supplierWorkspaceBusinessId=currentSupplierBusinessId();
+  return {generation:++supplierWorkspaceGeneration,profileKey:supplierWorkspaceProfileKey,businessId:supplierWorkspaceBusinessId,workspace:supWorkspace};
+}
+function supplierWorkspaceRequestIsCurrent(request){
+  const businessId=currentSupplierBusinessId();
+  const sameSurface=Boolean(request&&request.generation===supplierWorkspaceGeneration&&supplierWorkspaceOwned
+    &&supplierProfileIsActive()&&request.profileKey===supplierProfileContext()
+    &&request.workspace===supWorkspace&&document.getElementById('supWorkspace')===supWorkspace
+    &&!supWorkspace.classList.contains('hidden'));
+  // No private response may paint into an unbound or malformed Supplier
+  // workspace, even when the request began before accounting hydration.
+  if(sameSurface&&!businessId){
+    clearSupplierPrivateSurface();
+    return false;
+  }
+  // Initial accounting hydration may establish a canonical business before
+  // the response returns; a previously pinned A must still match exactly.
+  return Boolean(sameSurface&&(!request.businessId||request.businessId===businessId));
+}
 function supplierWorkspaceLoading(section){
   const meta=SUPPLIER_SECTION_META[section]||SUPPLIER_SECTION_META.Today;
   supWorkspace.innerHTML=supHeader(meta[0],meta[1])+`<section class="supCard supState" role="status" aria-live="polite"><span class="supSpinner" aria-hidden="true"></span><div><h2>Loading ${ph(meta[0])}</h2><p>Getting the latest Supplier information…</p></div></section>`;
   bindSupBack();
 }
-function supplierWorkspaceError(section,error){
+function supplierWorkspaceError(section,error,request){
   const meta=SUPPLIER_SECTION_META[section]||SUPPLIER_SECTION_META.Today;
   const message=error?.message||'The Supplier workspace could not be loaded.';
   supWorkspace.innerHTML=supHeader(meta[0],meta[1])+`<section class="supCard supState supStateError" role="alert"><div><h2>We couldn’t load ${ph(meta[0])}</h2><p>${ph(message)}</p><div class="supInlineActions"><button type="button" class="supBtn" id="supWorkspaceRetry">Try again</button><button type="button" class="supBtn secondary" id="supWorkspaceBack">Back</button></div></div></section>`;
   bindSupBack();
-  document.getElementById('supWorkspaceRetry')?.addEventListener('click',()=>renderSupplierWorkspace(section));
+  document.getElementById('supWorkspaceRetry')?.addEventListener('click',()=>{if(supplierWorkspaceRequestIsCurrent(request))return renderSupplierWorkspace(section)});
   document.getElementById('supWorkspaceBack')?.addEventListener('click',closeSupWorkspace);
 }
 async function openSupplierWorkspace(section='Today'){
+  if(!supplierProfileIsActive()){clearSupplierPrivateSurface();return;}
   supSupplierSection=SUPPLIER_SECTION_META[section]?section:'Today';
   ensureSup();hideSupBase();supWorkspace.classList.remove('hidden');
   await renderSupplierWorkspace(supSupplierSection);
 }
 async function renderSupplierWorkspace(section=supSupplierSection){
+  const request=beginSupplierWorkspaceRequest();
+  if(!request)return;
   const normalized=SUPPLIER_SECTION_META[section]?section:'Today';
   supSupplierSection=normalized;
   supplierWorkspaceLoading(normalized);
@@ -719,6 +816,8 @@ async function renderSupplierWorkspace(section=supSupplierSection){
       pos=await papi('/api/procurement/orders');
     }
 
+    if(!supplierWorkspaceRequestIsCurrent(request))return;
+    supplierWorkspaceBusinessId=currentSupplierBusinessId()??request.businessId;
     const meta=SUPPLIER_SECTION_META[normalized];
     let body='';
     if(normalized==='Today')body=supplierTodayPanel(todayState);
@@ -731,7 +830,7 @@ async function renderSupplierWorkspace(section=supSupplierSection){
     bindSupBack();bindSupplierWorkspace();
     document.dispatchEvent(new CustomEvent('abl:clear-context-help'));
   }catch(err){
-    supplierWorkspaceError(normalized,err);
+    if(supplierWorkspaceRequestIsCurrent(request))supplierWorkspaceError(normalized,err,request);
   }
 }
 
@@ -905,9 +1004,28 @@ async function issueSupplierRecall(){
 async function supplierRespondPo(id){const p=await papi(`/api/procurement/orders/${id}`);openSupModal(`<h2>Respond to ${ph(p.po_number)}</h2><form id="supRespondPo" class="supForm"><div class="supProductPicker">${p.items.map(i=>`<div class="supPick"><div><strong>${ph(i.name_snapshot)}</strong><small>Ordered ${Number(i.ordered_packs)} ${ph(i.unit_name_snapshot)}</small></div><div><input data-confirm-item="${i.id}" type="number" min="0" max="${i.ordered_packs}" step="0.01" value="${i.confirmed_packs??i.ordered_packs}"><input data-price-item="${i.id}" type="number" min="0" step="0.01" value="${i.confirmed_price_per_pack??i.price_per_pack_snapshot}"></div></div>`).join('')}</div><div class="supTwo"><label>Ready date/time<input id="supReady" type="datetime-local" value="${ph(pmanilaInput(p.supplier_ready_at))}"></label><label>Delivery ETA<input id="supDeliveryEta" type="datetime-local" value="${ph(pmanilaInput(p.supplier_delivery_eta))}"></label></div><label>Supplier note<textarea id="supPoNote" rows="2">${ph(p.supplier_note||'')}</textarea></label><div id="supPoMsg" class="fileNote"></div><div class="supTwo"><button type="button" class="supBtn secondary" id="supPoReject">Reject</button><button>Accept / confirm</button></div></form>`);document.getElementById('supPoReject').onclick=async()=>{try{await papi(`/api/supplier/orders/${id}/respond`,{method:'POST',body:JSON.stringify({reject:true,supplier_note:document.getElementById('supPoNote').value})});closeSupModal();await renderSupplierWorkspace('Procurement')}catch(e){document.getElementById('supPoMsg').textContent=e.message}};document.getElementById('supRespondPo').onsubmit=async e=>{e.preventDefault();const items=p.items.map(i=>({item_id:i.id,confirmed_packs:Number(e.currentTarget.querySelector(`[data-confirm-item="${i.id}"]`).value),confirmed_price_per_pack:Number(e.currentTarget.querySelector(`[data-price-item="${i.id}"]`).value)}));try{await papi(`/api/supplier/orders/${id}/respond`,{method:'POST',body:JSON.stringify({items,supplier_ready_at:pmanilaIso(document.getElementById('supReady').value),supplier_delivery_eta:pmanilaIso(document.getElementById('supDeliveryEta').value),supplier_note:document.getElementById('supPoNote').value})});closeSupModal();ptoast('Purchase order confirmed.');await renderSupplierWorkspace('ETA')}catch(err){document.getElementById('supPoMsg').textContent=err.message}}}
 async function setSupplierStatus(id,status){try{await papi(`/api/supplier/orders/${id}/status`,{method:'POST',body:JSON.stringify({status})});ptoast(`PO marked ${pnice(status)}.`);await renderSupplierWorkspace(['ready_for_pickup','out_for_delivery','delivered'].includes(status)?'Fulfilment':'ETA')}catch(e){ptoast(e.message)}}
 
-function applySupplierState(detail){const state=detail?.snapshot?detail:window.BusinessLifeProfileState;if(state?.snapshot)supMe=state.snapshot}
-async function decorateSupplier(detail){if(!ensureSup()||!ptok())return;const state=detail?.snapshot?detail:window.BusinessLifeProfileState;applySupplierState(state);if(!supMe)return;const role=state?.surface==='profile'?state.activeRole:null,hub=document.getElementById('roleHub');if(hub&&role==='supplier')hub.querySelectorAll('[data-hub-feature]').forEach(b=>{if(SUPPLIER_SECTION_META[b.dataset.hubFeature])b.onclick=()=>openSupplierWorkspace(b.dataset.hubFeature)})}
-function observeSupplier(){document.addEventListener('abl:profile-state',e=>decorateSupplier(e.detail).catch(()=>{}),{passive:true})}
+function applySupplierState(detail){const state=detail||window.BusinessLifeProfileState;const key=supplierProfileContext(state);if(key!==supplierWorkspaceProfileKey)clearSupplierPrivateSurface();supplierWorkspaceProfileKey=key;supMe=state?.snapshot||null}
+async function decorateSupplier(detail){applySupplierState(detail);if(!ensureSup()||!ptok()||!supMe)return;const state=detail||window.BusinessLifeProfileState;const role=state?.surface==='profile'?state.activeRole:null,hub=document.getElementById('roleHub');if(hub&&role==='supplier')hub.querySelectorAll('[data-hub-feature]').forEach(b=>{if(SUPPLIER_SECTION_META[b.dataset.hubFeature])b.onclick=()=>openSupplierWorkspace(b.dataset.hubFeature)})}
+function observeSupplier(){
+  document.addEventListener('abl:profile-state',e=>decorateSupplier(e.detail).catch(()=>{}),{passive:true});
+  document.addEventListener('abl:feature-workspace',()=>invalidateSupplierWorkspace(),{passive:true});
+  document.addEventListener('abl:auth-expired',()=>{clearSupplierPrivateSurface();supMe=null;supplierWorkspaceProfileKey=null},{passive:true});
+  document.addEventListener('abl:business-workspace-changed',event=>{
+    const detail=event.detail,businessId=currentSupplierBusinessId();
+    if(detail?.role!=='supplier'||!supplierProfileIsActive())return;
+    const signalledId=supplierExactBusinessId(detail.activeBusinessId);
+    // An invalid current binding revokes settled Supplier panels, even if a
+    // stale event reports the previous valid ID. Ignore obsolete unbind events
+    // only when accounting still has a canonically selected business.
+    if(!businessId){clearSupplierPrivateSurface();return;}
+    if(!signalledId)return;
+    if(signalledId===supplierWorkspaceBusinessId
+      ||(businessId&&signalledId!==businessId))return;
+    const visible=supplierWorkspaceOwned&&supWorkspace&&!supWorkspace.classList.contains('hidden');
+    invalidateSupplierWorkspace();
+    if(visible){const request=beginSupplierWorkspaceRequest();if(request)supplierWorkspaceError(supSupplierSection,new Error('The selected Supplier business changed. Try again to load its current information.'),request)}
+  },{passive:true});
+}
 async function boot(){ensureSup();observeSupplier();await decorateSupplier(window.BusinessLifeProfileState)}
 window.BusinessLifeSuppliers=Object.freeze({openMerchantProcurement,openSupplierWorkspace});
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();

@@ -48,7 +48,8 @@ try {
     return {account:{id}};
   };
   const app=express();
-  registerPublicAccountAccessRoutes(app,{pool,json:express.json,secret:()=>secret});
+  let publicEnabled=false;
+  registerPublicAccountAccessRoutes(app,{pool,json:express.json,secret:()=>secret,enabled:()=>publicEnabled});
   app.use(sessionSecurityMiddleware);
   registerStaffAccountAccessRoutes(app,{pool,json:express.json,identity,requireAdminPermission});
   server=app.listen(0,'127.0.0.1');await once(server,'listening');
@@ -58,6 +59,16 @@ try {
   const staff=(path='',token='qa-owner',body)=>fetch(base+'/api/admin/account-access'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
   const clear=()=>pool.query('TRUNCATE guest_account_access_requests,guest_account_access_limits RESTART IDENTITY');
 
+  await check('disabled intake rejects malformed submissions and serves guidance without storage',async()=>{
+    const before=await pool.query('SELECT COUNT(*)::int n FROM guest_account_access_requests');
+    const status=await fetch(base+'/help/account-access/status.json');assert.deepEqual(await status.json(),{available:false});
+    const page=await fetch(base+'/help/account-access');assert.equal(page.status,200);
+    const html=await page.text();assert.doesNotMatch(html,/<form|<input|<textarea/u);assert.match(html,/currently unavailable/u);
+    const denied=await submit('{broken');assert.equal(denied.status,503);assert.equal((await denied.json()).code,'ACCOUNT_ACCESS_DISABLED');
+    assert.deepEqual((await pool.query('SELECT COUNT(*)::int n FROM guest_account_access_requests')).rows,before.rows);
+    publicEnabled=true;
+  });
+
   await check('public form and assets are served without sign-in and are no-store',async()=>{
     const r=await fetch(base+'/help/account-access');assert.equal(r.status,200);assert.match(r.headers.get('cache-control'),/no-store/u);assert.match(await r.text(),/id="access-form"/u);
     for(const asset of ['public.js','staff.js','style.css'])assert.equal((await fetch(base+'/account-access-assets/'+asset)).status,200);
@@ -65,6 +76,16 @@ try {
   await check('guest submission saves exactly one private row before generic acknowledgement',async()=>{
     const r=await submit();assert.equal(r.status,202);const data=await r.json();assert.equal(data.ok,true);assert.doesNotMatch(JSON.stringify(data),/fixture@example|request_id|account_id/u);
     assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM guest_account_access_requests')).rows[0].n,1);
+  });
+  await check('disabling intake preserves authorized triage of existing requests',async()=>{
+    publicEnabled=false;
+    try{
+      assert.equal((await submit()).status,503);
+      const listed=await staff();assert.equal(listed.status,200);assert.equal((await listed.json()).items.length,1);
+      const detail=await staff('/1');assert.equal(detail.status,200);
+      const triaged=await staff('/1/triage','qa-owner',{status:'new',note:'Synthetic disable-window triage',revision:1});
+      assert.equal(triaged.status,200);assert.equal((await triaged.json()).revision,2);
+    }finally{publicEnabled=true;}
   });
   await check('expired session cookie and invalid bearer do not block public help',async()=>{
     const r=await submit(valid({contact_email:'expired@example.test'}),{Cookie:'__Host-abl_session=expired',Authorization:'Bearer expired'});assert.equal(r.status,202);
@@ -104,9 +125,9 @@ try {
     assert.ok((await pool.query("SELECT COUNT(*)::int n FROM admin_audit_events WHERE event_code='account_access_request_read'")).rows[0].n>0);
   });
   await check('staff cookie mutations retain existing CSRF checks',async()=>{
-    const path=base+'/api/admin/account-access/1/triage',payload=JSON.stringify({status:'reviewing',note:'Synthetic note',revision:1});
+    const path=base+'/api/admin/account-access/1/triage',payload=JSON.stringify({status:'reviewing',note:'Synthetic note',revision:2});
     const denied=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Cookie:'__Host-abl_session=qa-owner'},body:payload});assert.equal(denied.status,403);
-    const csrf='s'.repeat(40);const allowed=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Cookie:'__Host-abl_session=qa-owner; __Host-abl_csrf='+csrf,'X-CSRF-Token':csrf},body:payload});assert.equal(allowed.status,200);assert.equal((await allowed.json()).revision,2);
+    const csrf='s'.repeat(40);const allowed=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Cookie:'__Host-abl_session=qa-owner; __Host-abl_csrf='+csrf,'X-CSRF-Token':csrf},body:payload});assert.equal(allowed.status,200);assert.equal((await allowed.json()).revision,3);
   });
   await check('stale revision cannot overwrite another staff update',async()=>{
     assert.equal((await staff('/1/triage','qa-owner',{status:'closed',revision:1})).status,409);
@@ -125,7 +146,7 @@ try {
     await pool.query('ALTER TABLE admin_audit_events RENAME TO admin_audit_events_unavailable');
     try{
       const r=await staff('/1');assert.equal(r.status,503);assert.doesNotMatch(await r.text(),/fixture@example|Synthetic fixture/u);
-      assert.equal((await staff('/1/triage','qa-owner',{status:'closed',note:'Must roll back',revision:2})).status,503);
+      assert.equal((await staff('/1/triage','qa-owner',{status:'closed',note:'Must roll back',revision:3})).status,503);
       assert.equal((await pool.query('SELECT status,revision FROM guest_account_access_requests WHERE id=1')).rows[0].status,'reviewing');
     }finally{await pool.query('ALTER TABLE admin_audit_events_unavailable RENAME TO admin_audit_events');}
   });

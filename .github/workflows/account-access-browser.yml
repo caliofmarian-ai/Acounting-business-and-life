@@ -36,6 +36,10 @@ jobs:
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        public-intake: ['0', '1']
     services:
       postgres:
         image: postgres:16
@@ -58,6 +62,7 @@ jobs:
       APP_PIN: '0000'
       NODE_ENV: test
       APP_ENV: test
+      ACCOUNT_ACCESS_PUBLIC_ENABLED: ${{ matrix.public-intake }}
       PORT: '3000'
       PAYMONGO_MODE: test
       PAYMONGO_LIVE_ENABLED: 'false'
@@ -73,7 +78,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - run: npm install --global npm@10.8.2
+      - name: Use the repository npm version from a writable runner prefix
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/npm" npm@10.8.2
+          echo "$RUNNER_TEMP/npm/bin" >> "$GITHUB_PATH"
       - run: npm ci
       - name: Install isolated browser tooling without changing app dependencies
         run: |
@@ -98,7 +106,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: account-access-browser-evidence
+          name: account-access-browser-evidence-intake-${{ matrix.public-intake }}
           path: ${{ runner.temp }}/account-access-browser-evidence
           if-no-files-found: ignore
           retention-days: 7

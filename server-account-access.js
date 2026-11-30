@@ -8,6 +8,22 @@ const assets = fileURLToPath(new URL('./public/account-access/', import.meta.url
 const publicPath = '/api/public/account-access';
 const staffPath = '/api/admin/account-access';
 
+// Public collection is a separate release decision from deploying the code or
+// retaining authorized staff access to requests already received.
+export function accountAccessPublicEnabled(env = process.env) {
+  return env.ACCOUNT_ACCESS_PUBLIC_ENABLED === '1';
+}
+
+export function accountAccessPublicGate(enabled = accountAccessPublicEnabled) {
+  return (_req, res, next) => {
+    if (enabled() === true) return next();
+    return res.status(503).json({
+      error: 'Account-access requests are currently unavailable. Use the recovery options in Help Center.',
+      code: 'ACCOUNT_ACCESS_DISABLED'
+    });
+  };
+}
+
 export function accountAccessHeaders(_req, res, next) {
   res.setHeader('Cache-Control', 'private, no-store, max-age=0');
   res.setHeader('Pragma', 'no-cache');
@@ -54,14 +70,23 @@ export function accountAccessError(error, _req, res, _next) {
 /** Mount BEFORE sessionSecurityMiddleware and any large/global body parser.
  *  This route has no authenticated authority; stale cookies and bearer tokens
  *  are ignored, never used to associate or recover an account. */
-export function registerPublicAccountAccessRoutes(app, { pool, json, secret = () => process.env.TOKEN_SECRET || '' }) {
+export function registerPublicAccountAccessRoutes(app, { pool, json, secret = () => process.env.TOKEN_SECRET || '', enabled = accountAccessPublicEnabled }) {
   const parse = json({ limit: '12kb', strict: true, inflate: false, type: 'application/json' });
+  const admit = accountAccessPublicGate(enabled);
   let activeSubmissions = 0;
-  app.get('/help/account-access', accountAccessHeaders, (_req, res) => res.sendFile('index.html', { root: assets }));
+  app.get('/help/account-access/status.json', accountAccessHeaders, (_req, res) => res.json({ available: enabled() === true }));
+  // The root static server also exposes public/ files; cover its form aliases so
+  // a bookmarked/raw path cannot invite data entry while public intake is off.
+  for (const path of ['/help/account-access', '/account-access', '/account-access/', '/account-access/index.html']) {
+    app.get(path, accountAccessHeaders, (req, res) => {
+      const file = enabled() === true ? 'index.html' : req.query?.lang === 'fil-PH' ? 'unavailable-fil.html' : 'unavailable.html';
+      return res.sendFile(file, { root: assets });
+    });
+  }
   for (const name of ['public.js', 'staff.js', 'style.css']) {
     app.get(`/account-access-assets/${name}`, accountAccessHeaders, (_req, res) => res.sendFile(name, { root: assets }));
   }
-  app.post(publicPath, accountAccessHeaders, accountAccessPublicOrigin, parse, async (req, res, next) => {
+  app.post(publicPath, accountAccessHeaders, admit, accountAccessPublicOrigin, parse, admit, async (req, res, next) => {
     if (activeSubmissions >= 3) return res.status(503).json({ error: 'Support intake is busy. Please try again shortly.', code: 'ACCOUNT_ACCESS_UNAVAILABLE' });
     activeSubmissions++;
     try {

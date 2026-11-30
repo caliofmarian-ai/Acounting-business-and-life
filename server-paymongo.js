@@ -20,7 +20,7 @@ import {ensureQaPhTestContext} from './qa-ph-test-context.js';
 import {enforceHighRiskVelocity,highRiskVelocityErrorBody} from './abuse-velocity-core.js';
 import {sessionSecurityMiddleware} from './session-cookie-core.js';
 import {ensureAccountAccessSchema} from './account-access-core.js';
-import {registerPublicAccountAccessRoutes,registerStaffAccountAccessRoutes} from './server-account-access.js';
+import {accountAccessPublicEnabled,registerPublicAccountAccessRoutes,registerStaffAccountAccessRoutes} from './server-account-access.js';
 
 const {Pool}=pg;
 const app=express();
@@ -235,7 +235,7 @@ app.use((err,_req,res,_next)=>{console.error(err);if(res.headersSent)return;if(e
 
 async function initDb(){
   await ensurePayMongoSchema(pool);
-  await ensureAccountAccessSchema(accountAccessPool);
+  if(accountAccessPublicEnabled())await ensureAccountAccessSchema(accountAccessPool);
   const state=await ensurePayMongoWebhook(pool);
   if(state.ready)console.log('PayMongo webhook ready: '+state.status+' via '+state.source);
   else console.log('PayMongo webhook not ready: '+state.status+(state.error?' ('+state.error+')':''));

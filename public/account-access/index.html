@@ -16,7 +16,7 @@
     <h1 data-copy="title">Cannot sign in?</h1>
     <p class="lead" data-copy="intro">Ask for help without signing in. This form is only for problems accessing your Business &amp; Life account.</p>
     <aside class="notice"><strong data-copy="before">Try recovery first</strong><p data-copy="recovery">Use Forgot password or the email-verification option on the sign-in screen. Check Spam and Junk folders too.</p><a href="/" data-copy="signin">Go to sign in</a></aside>
-    <form id="access-form" action="/api/public/account-access" method="post" autocomplete="off">
+    <form id="access-form" action="/api/public/account-access" method="post" autocomplete="off" hidden>
       <label for="contact-email" data-copy="email">An email address you can currently access</label>
       <input id="contact-email" name="contact_email" type="email" maxlength="254" required inputmode="email" autocomplete="off" aria-describedby="contact-hint">
       <p id="contact-hint" class="hint" data-copy="emailHint">This contact address is unverified. Providing it does not prove account ownership.</p>

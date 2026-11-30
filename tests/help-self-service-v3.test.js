@@ -8,7 +8,7 @@ const catalog=JSON.parse(fs.readFileSync(new URL('public/help/content.json',root
 const intents=JSON.parse(fs.readFileSync(new URL('tests/fixtures/help-search-intents-v3.json',root),'utf8'));
 function client(data=structuredClone(catalog)){
  const requests=[];
- const context=vm.createContext({catalog:data,fetch:(...args)=>{requests.push(args);return new Promise(()=>{})}});
+ const context=vm.createContext({catalog:data,AbortController,setTimeout,clearTimeout,fetch:(...args)=>{requests.push(args);return new Promise(()=>{})}});
  vm.runInContext(source,context);vm.runInContext('state.data=catalog',context);
  return {context,requests,call:(expression)=>vm.runInContext(expression,context)};
 }
@@ -62,7 +62,7 @@ test('public content has traceable source review and valid links, translations a
   for(const translation of Object.values(article.translations||{})){assert.equal(translation.sourceVersion,article.version);assert(translation.title&&translation.summary&&translation.shortAnswer&&translation.steps.length)}
  }
  for(const guided of catalog.troubleshooters)for(const option of guided.options)assert(slugs.has(option.article));
- assert.equal(catalog.publicAccountAccessContact.available,true);
+ assert.equal(catalog.publicAccountAccessContact.available,false);
  assert.equal(catalog.publicAccountAccessContact.path,'/help/account-access');
  assert.equal(catalog.publicAccountAccessContact.scope,'account-access-only');
  assert.match(catalog.publicAccountAccessContact.reason,/not an inbound Support email mailbox/);
@@ -79,21 +79,59 @@ test('topic/language change only public reading preferences; rendered text and U
  assert.doesNotMatch(source,/\/api\/|BusinessLifeProfileState|ABLSession|\.cookie\b/);
 });
 
-test('English and Filipino guest account-access paths are visible without private ticket authority or fictitious inbox',()=>{
+test('English and Filipino guest account-access entries stay hidden until enabled, without private authority or fictitious inbox',()=>{
  const {call}=client();
  const html=fs.readFileSync(new URL('public/help/index.html',root),'utf8');
- const router=fs.readFileSync(new URL('server-account-access.js',root),'utf8');
- assert.match(html,/data-help-href="\/help\/account-access"/);
- assert.match(router,/app\.get\('\/help\/account-access'/);
- assert.match(call('home()'),/href="\/help\/account-access"/);
+ assert.match(html,/data-account-access-entry hidden[^>]*data-help-href="\/help\/account-access"/);
+ assert.match(call('home()'),/data-account-access-entry hidden href="\/help\/account-access"/);
  for(const slug of ['support-and-tickets','sign-in-recovery']){
-  assert.match(call(`articlePage('${slug}')`),/href="\/help\/account-access"/);
+  assert.match(call(`articlePage('${slug}')`),/data-account-access-entry hidden href="\/help\/account-access"/);
+  assert.match(call(`articlePage('${slug}')`),/Account-access requests are currently unavailable/);
  }
  assert.match(call("articlePage('support-and-tickets')"),/not a monitored inbound email mailbox/);
+ call('state.accountAccessAvailable=true');
+ assert.match(call('home()'),/data-account-access-entry href="\/help\/account-access"/);
+ assert.doesNotMatch(call("articlePage('sign-in-recovery')"),/Account-access requests are currently unavailable/);
  call("state.locale='fil-PH'");
- assert.match(call('home()'),/href="\/help\/account-access\?lang=fil-PH"/);
+ assert.match(call('home()'),/data-account-access-entry href="\/help\/account-access\?lang=fil-PH"/);
  assert.match(call("articlePage('sign-in-recovery')"),/href="\/help\/account-access\?lang=fil-PH"/);
  assert.match(call("articlePage('support-and-tickets')"),/Humingi ng tulong sa account nang hindi nag-si-sign in/);
- assert.doesNotMatch(call("articlePage('support-and-tickets')"),/wala pang napatunayang pampublikong account-access inbox/);
+ call('state.accountAccessAvailable=false');
+ assert.match(call('home()'),/data-account-access-entry hidden href="\/help\/account-access\?lang=fil-PH"/);
+ assert.match(call("articlePage('sign-in-recovery')"),/Hindi pa magagamit ang account-access requests/);
  assert.doesNotMatch(source,/\/api\/support\/tickets/);
+});
+
+test('Help availability uses public cookie-free GET and fails closed on missing, failed or malformed status',async()=>{
+ const {call,context}=client();const requests=[];
+ let response;
+ context.fetch=async(path,init)=>{requests.push({path,init});if(response instanceof Error)throw response;return response;};
+ for(const [reply,expected] of [
+  [{ok:true,json:async()=>({available:true})},true],
+  [{ok:true,json:async()=>({available:false})},false],
+  [{ok:true,json:async()=>({available:'true'})},false],
+  [{ok:true,json:async()=>({})},false],
+  [{ok:false,json:async()=>({available:true})},false],
+  [{ok:true,json:async()=>{throw new Error('Malformed fixture');}},false],
+  [new Error('Offline fixture'),false]
+ ]){response=reply;assert.equal(await call('readAccountAccessAvailability()'),expected);}
+ for(const request of requests){
+  assert.equal(request.path,'/help/account-access/status.json');
+  assert.equal(request.init.credentials,'omit');assert.equal(request.init.cache,'no-store');
+  assert.equal(request.init.method,undefined);assert.equal(request.init.body,undefined);
+ }
+});
+
+test('late availability updates only access controls and keeps current reading language',async()=>{
+ const {call,context}=client();let resolve;
+ const entry={hidden:true},copy={textContent:''};
+ context.document={querySelectorAll:selector=>selector==='[data-account-access-entry]'?[entry]:[copy]};
+ context.fetch=()=>new Promise(done=>{resolve=done;});
+ const completed=call('refreshAccountAccessAvailability()');
+ call("state.locale='fil-PH';state.query='keep my search'");
+ resolve({ok:true,json:async()=>({available:true})});await completed;
+ assert.equal(entry.hidden,false);assert.match(copy.textContent,/pribadong staff queue/);
+ assert.equal(call('state.query'),'keep my search');
+ context.fetch=async()=>({ok:false});await call('refreshAccountAccessAvailability()');
+ assert.equal(entry.hidden,true);assert.match(copy.textContent,/Hindi pa magagamit/);
 });

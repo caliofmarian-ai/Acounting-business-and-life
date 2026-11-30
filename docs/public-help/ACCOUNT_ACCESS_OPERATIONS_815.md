@@ -1,10 +1,20 @@
 # Guest account-access intake — operational release assessment (#815 / PR #834)
 
-Status: **DRAFT; not Production-approved**. Reviewed against current source on 2026-10-27. This is not a public privacy notice or proof of a staffed service.
+Status: **DRAFT; public collection OFF by default; not Production-approved**. Activation controls reviewed against current source on 2026-11-30. This is not a public privacy notice or proof of a staffed service.
+
+## Deployment and public activation are separate
+
+`ACCOUNT_ACCESS_PUBLIC_ENABLED=1` is the only value that allows public collection. Missing, empty, `0`, `true` and other values keep it off. This flag is an operational switch, not evidence of privacy approval or staffing. Do not set it in Preview or Production until the actual release dependencies below are satisfied and the current shared-environment owner authorizes the change.
+
+While off, `POST /api/public/account-access` returns HTTP 503 with `ACCOUNT_ACCESS_DISABLED` **before origin validation, body parsing, rate-limit work or any request-storage access**. A second check after parsing rejects a request if the gate changed while its body was being read. Startup does not initialize the guest request schema. The switch does not delete existing records, cancel an already accepted transaction, revoke staff permissions or enable disposal. Rollback to off stops new admissions; authorized staff can still read and triage existing requests under the same current permission, audit and CSRF controls.
+
+`GET /help/account-access` and the root static form aliases serve English/Filipino recovery guidance without a form when off. `GET /help/account-access/status.json` exposes only the Boolean availability state, with no-store headers and no database lookup. Public Help uses this cookie-free public GET; its entry links start hidden and stay hidden on a failed/malformed response. The enabled form also starts hidden until that status is confirmed. Recovery instructions remain available without claiming an inbox, a monitored queue or a response time. Static Help deployments that do not mount the status route keep intake links hidden.
+
+The browser workflow runs separate disposable full-gateway/PostgreSQL jobs with the gate off and on. The off job verifies that request/limit tables are absent, malformed/large POST bodies return the disabled response, Help entries stay hidden, and English/Filipino direct paths have no data-entry controls. The enabled job retains the synthetic real-session intake/staff tests. The HTTP fixture additionally proves existing staff triage remains available while public collection is off. These are engineering checks, not authorization to launch a staffed support service.
 
 ## Actual route and human responsibility
 
-The only guest contact path is `GET /help/account-access` + `POST /api/public/account-access`; success means committed storage in `guest_account_access_requests` and a generic HTTP 202 response. There is **no inbound Support email**, automatic response, account lookup, recovery/approval action, ticket-user portal, external notification provider, or response-time SLA. If storage fails the form retains input and reports failure/unknown state; neither the app nor documentation should say it was saved.
+When explicitly enabled after release approval, the only guest contact path is `GET /help/account-access` + `POST /api/public/account-access`; success means committed storage in `guest_account_access_requests` and a generic HTTP 202 response. There is **no inbound Support email**, automatic response, account lookup, recovery/approval action, ticket-user portal, external notification provider, or response-time SLA. If storage fails the form retains input and reports failure/unknown state; neither the app nor documentation should say it was saved.
 
 Only authenticated existing staff with current `support.manage` and an unscoped Philippine country/platform assignment can open `/admin/account-access` and its API. Territory-scoped or foreign-country assignments are rejected. Support Agent initial classification/escalation follows `docs/sop/SOP_SUPPORT_TRIAGE.md`, but that SOP does **not** prove a named on-duty staff operator or a monitored guest queue. Before a public release, agents must verify one **actual authorized staff login** and an operationally assigned team checks the private queue. Do not create a synthetic production assignment or request real user secrets as a workaround. No customer email reply capability exists in this implementation.
 
@@ -22,7 +32,7 @@ Duplicate/rate-limit metadata in `guest_account_access_limits` is deleted only w
 
 ## Release gates (current-head evidence required)
 
-1. New Help links / translations / route tests pass on the **new** PR head, including isolated real Chromium GET from Help to form, and maintain the existing guest no-private-API boundary.
+1. Default-off and explicitly enabled Help/form/route tests pass on the **new** PR head, including isolated real Chromium GET from Help to form, and maintain the existing guest no-private-API boundary. Code deployment with the flag off must not be recorded as completion of #815's public support outcome.
 2. Verify an actual current `support.manage` PH/platform staff session; list/detail/triage, audit and CSRF, denies for unprivileged staff, and the exact gateway bytes served. Synthetic fixtures alone are insufficient.
 3. Record real staff queue coverage; approve/validate guest-message retention and truthful privacy notice; calibrate ingress/source limits without trusting spoofable headers.
 4. Obtain current orchestrator's explicit shared Preview handoff. Pin exact head and run Preview browser/DB acceptance. After review, merge **that same head**, wait for Production SUCCESS and independently test `https://caliof.com` before issue closure. Never claim green CI as owner acceptance.

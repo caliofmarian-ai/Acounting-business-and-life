@@ -1,3 +1,11 @@
+import {INVENTORY_ORIGIN_841_WAVE,runInventoryOrigin841Acceptance} from './qa-inventory-origin-841.js';
+import {PREPARED_REMOVAL_877_WAVE,runPreparedRemoval877Acceptance} from './qa-prepared-removal-877.js';
+import {PURCHASE_DOCUMENTS_856_WAVE,runPurchaseDocuments856Acceptance} from './qa-purchase-documents-856.js';
+import {CUSTOMER_SALES_DOCUMENTS_857_WAVE,runCustomerSalesDocuments857Acceptance} from './qa-customer-sales-documents-857.js';
+import {PRICE_COMPARISON_16_WAVE,runPriceComparison16Acceptance} from './qa-price-comparison-16.js';
+import {PURCHASE_INTENT_881_WAVE,runPurchaseIntent881Acceptance} from './qa-purchase-intent-881.js';
+import {RECEIPT_VARIANCE_860_WAVE,runReceiptVariance860Acceptance} from './qa-receipt-variance-860.js';
+import {RECEIPT_INTELLIGENCE_860_WAVE,runReceiptIntelligence860Acceptance} from './qa-receipt-intelligence-860.js';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { performance } from 'node:perf_hooks';
@@ -14,6 +22,9 @@ import {legacyPrivateEvidenceCounts,migratePrivateEvidenceV1} from './private-ev
 import {runMerchantGovernanceV1Acceptance} from './qa-merchant-governance-v1.js';
 import {runMerchantCounterOrdersV1Acceptance} from './qa-merchant-counter-orders-v1.js';
 import {KNOWLEDGE_CENTER_WAVE,runKnowledgeCenterAcceptance} from './qa-knowledge-acceptance.js';
+import {INVENTORY_LOCATION_READ_862_WAVE,runInventoryLocationRead862Acceptance} from './qa-inventory-location-read-862.js';
+import {assertOwnerDecisionEvidenceForQa} from './qa-owner-decision-evidence.js';
+import {PROFILE_FINANCE_MONEY_871_WAVE,runProfileFinanceMoney871Acceptance} from './qa-profile-finance-871.js';
 
 const scryptAsync=promisify(crypto.scrypt);
 const CUSTOMER_ALIAS='dropi.deliveries+testcustomer@gmail.com';
@@ -76,6 +87,16 @@ const ACCEPTANCE_WAVES=new Set([CUSTOMER_WAVE,MERCHANT_CATALOG_WAVE,MERCHANT_EXP
 ACCEPTANCE_WAVES.add(MERCHANT_GOVERNANCE_V1_WAVE);
 ACCEPTANCE_WAVES.add(MERCHANT_COUNTER_ORDERS_V1_WAVE);
 ACCEPTANCE_WAVES.add(KNOWLEDGE_CENTER_WAVE);
+ACCEPTANCE_WAVES.add(INVENTORY_LOCATION_READ_862_WAVE);
+ACCEPTANCE_WAVES.add(PROFILE_FINANCE_MONEY_871_WAVE);
+ACCEPTANCE_WAVES.add(INVENTORY_ORIGIN_841_WAVE);
+ACCEPTANCE_WAVES.add(PREPARED_REMOVAL_877_WAVE);
+ACCEPTANCE_WAVES.add(PURCHASE_DOCUMENTS_856_WAVE);
+ACCEPTANCE_WAVES.add(CUSTOMER_SALES_DOCUMENTS_857_WAVE);
+ACCEPTANCE_WAVES.add(PRICE_COMPARISON_16_WAVE);
+ACCEPTANCE_WAVES.add(PURCHASE_INTENT_881_WAVE);
+ACCEPTANCE_WAVES.add(RECEIPT_VARIANCE_860_WAVE);
+ACCEPTANCE_WAVES.add(RECEIPT_INTELLIGENCE_860_WAVE);
 
 const clean=(value,max=300)=>String(value??'').trim().slice(0,max);
 const QA_REVISION=clean(process.env.RAILWAY_GIT_COMMIT_SHA||process.env.GITHUB_SHA||'local',40).slice(0,12)||'local';
@@ -132,15 +153,25 @@ async function installAutomationCredential(pool,{secret,email,role}){
 
 async function restoreAutomationCredentials(pool){
   const entries=[...originalAutomationCredentials.entries()];
-  originalAutomationCredentials.clear();
+  const failures=[];
   for(const [accountId,credential] of entries){
-    await pool.query(
-      `UPDATE accounts
-          SET password_salt=$1,password_hash=$2,updated_at=NOW()
-        WHERE id=$3 AND account_mode='company_test'`,
-      [credential.salt,credential.hash,accountId]
-    );
+    try{
+      const restored=await pool.query(
+        `UPDATE accounts
+            SET password_salt=$1,password_hash=$2,updated_at=NOW()
+          WHERE id=$3 AND account_mode='company_test'`,
+        [credential.salt,credential.hash,accountId]
+      );
+      if(restored.rowCount!==1)throw new Error('Controlled QA credential restoration was not confirmed.');
+      originalAutomationCredentials.delete(accountId);
+    }catch{
+      // Preserve the saved original for a retry and still restore other accounts.
+      // Database error details can contain credential parameters; never retain
+      // those details in the aggregated error or the acceptance log.
+      failures.push(new Error('Controlled QA credential restoration was not confirmed.'));
+    }
   }
+  if(failures.length)throw new AggregateError(failures,'QA credential restore failed.');
 }
 
 async function verifySupplierDeliveryRootComposition(base,path,label){
@@ -437,8 +468,8 @@ async function ensureMerchantApproved({pool,base,merchant,adminToken,territoryId
   };
 }
 
-async function ensureInventoryItem({base,token,name,purchaseQuantity,purchaseUnit,totalCost,reorderQuantity,reorderUnit}){
-  const inventory=await requestJson(base,'/api/inventory',{token});
+async function ensureInventoryItem({base,token,businessId,name,purchaseQuantity,purchaseUnit,totalCost,reorderQuantity,reorderUnit}){
+  const inventory=await requestJson(base,'/api/inventory',{token,headers:{'x-abl-inventory-origin-business':String(businessId)}});
   expectStatus(inventory,200,'Merchant inventory read');
   const existing=(Array.isArray(inventory.json)?inventory.json:[]).find(
     item=>String(item.item||'').trim().toLowerCase()===String(name).toLowerCase()
@@ -450,7 +481,7 @@ async function ensureInventoryItem({base,token,name,purchaseQuantity,purchaseUni
 
   const created=await requestJson(base,'/api/inventory/purchase',{
     method:'POST',
-    token,
+    token,headers:{'x-abl-inventory-origin-business':String(businessId)},
     body:{
       item:name,
       purchase_quantity:purchaseQuantity,
@@ -632,7 +663,7 @@ async function runMerchantCatalogSeed({pool,base,secret}){
   ]){
     const [name,purchaseQuantity,purchaseUnit,totalCost,reorderQuantity,reorderUnit]=spec;
     inventoryByName[name]=await ensureInventoryItem({
-      base,token:merchant.token,name,purchaseQuantity,purchaseUnit,totalCost,reorderQuantity,reorderUnit
+      base,token:merchant.token,businessId:workspace.businessId,name,purchaseQuantity,purchaseUnit,totalCost,reorderQuantity,reorderUnit
     });
   }
 
@@ -1629,6 +1660,25 @@ async function ensureQaSupplierSupportTicket({pool,base,token,accountId,poId}){
   return ticketId;
 }
 
+export function assertSupplierExperienceFinanceEvidence(overview,{supplierBusinessId,expectedTotal}){
+  const businessId=Number(supplierBusinessId),minimum=Number(expectedTotal),failures=[];
+  const finiteNumber=value=>(typeof value==='number'||(typeof value==='string'&&value.trim()!==''))&&Number.isFinite(Number(value));
+  const attributed='SUPPLIER_BUSINESS_ATTRIBUTED';
+  if(!finiteNumber(supplierBusinessId)||!Number.isSafeInteger(businessId)||businessId<=0)failures.push('expected_supplier_business_id');
+  if(!finiteNumber(expectedTotal)||minimum<=0)failures.push('expected_fixture_total');
+  if(overview?.role!=='supplier')failures.push('role');
+  if(!finiteNumber(overview?.business?.id)||!Number.isSafeInteger(Number(overview.business.id))||Number(overview.business.id)!==businessId)failures.push('business.id');
+  if(overview?.commercial?.attribution_status!==attributed)failures.push('commercial.attribution_status');
+  if(overview?.cash_evidence?.attribution_status!==attributed)failures.push('cash_evidence.attribution_status');
+  if(!finiteNumber(overview?.commercial?.received_po_count)||!Number.isSafeInteger(Number(overview.commercial.received_po_count))||Number(overview.commercial.received_po_count)<1)failures.push('commercial.received_po_count');
+  for(const field of ['business_scoped_po_paid_amount','business_ledger_recorded_receipts']){
+    const value=overview?.cash_evidence?.[field];
+    if(!finiteNumber(value)||Number(value)<minimum)failures.push('cash_evidence.'+field);
+  }
+  // Report field categories only; runtime payloads can contain private business/account data.
+  if(failures.length)throw new Error('Supplier Finance evidence mismatch: '+failures.join(', ')+'.');
+}
+
 async function runSupplierExperienceAcceptance({pool,base,secret}){
   const merchantSeed=await runMerchantCatalogSeed({pool,base,secret});
   if(merchantSeed.status!=='PASS')throw new Error('Merchant catalog prerequisite did not pass.');
@@ -1774,18 +1824,14 @@ async function runSupplierExperienceAcceptance({pool,base,secret}){
     throw new Error('Supplier Experience PO payment did not reconcile.');
   }
 
-  const supplierFinance=await requestJson(base,'/api/accounting/finance-overview',{token:supplier.token});
-  expectStatus(supplierFinance,200,'Supplier Finance overview');
-  if(supplierFinance.json?.role!=='supplier'||!supplierFinance.json?.business?.id){
-    throw new Error('Supplier Finance did not resolve a Supplier business workspace.');
+  const supplierBusinessId=Number(po.supplier_business_id);
+  if(!['number','string'].includes(typeof po.supplier_business_id)||!Number.isSafeInteger(supplierBusinessId)||supplierBusinessId<=0){
+    throw new Error('Supplier Experience PO seller business attribution is missing or invalid.');
   }
-  const supplierBusinessId=Number(supplierFinance.json.business.id);
   const expectedTotal=SUPPLIER_QA_PRICE*SUPPLIER_QA_PACKS;
-  if(Number(supplierFinance.json?.commercial?.received_po_count||0)<1
-    ||Number(supplierFinance.json?.cash_evidence?.account_level_po_paid_amount||0)<expectedTotal
-    ||Number(supplierFinance.json?.cash_evidence?.business_ledger_recorded_receipts||0)<expectedTotal){
-    throw new Error('Supplier Finance is missing fulfilled-PO or recorded-payment evidence.');
-  }
+  const supplierFinance=await requestJson(base,`/api/accounting/finance-overview?business_id=${supplierBusinessId}`,{token:supplier.token});
+  expectStatus(supplierFinance,200,'Supplier Finance overview');
+  assertSupplierExperienceFinanceEvidence(supplierFinance.json,{supplierBusinessId,expectedTotal});
 
   const supplierMe=await requestJson(base,'/api/me',{token:supplier.token});
   expectStatus(supplierMe,200,'Supplier Account Home');
@@ -6334,10 +6380,7 @@ async function runOwnerControlTowerV1Acceptance({pool,base,secret}){
     }
     if(!String(item.source||'').trim())throw new Error('Owner Control Tower health domain lacks evidence source: '+domain);
   }
-  if(model.decision_status?.state!=='unknown'||model.decision_status?.open_count!==null){
-    throw new Error('Owner Control Tower invented an Owner decision state without a canonical queue.');
-  }
-  if(evidence.owner_decisions!=='unavailable')throw new Error('Owner decision evidence must remain explicitly unavailable in V1B.');
+  assertOwnerDecisionEvidenceForQa(model,evidence);
   if(!String(headline.title||'').trim())throw new Error('Owner Control Tower headline is missing.');
 
   const serialized=JSON.stringify(owner.json);
@@ -6392,7 +6435,48 @@ export async function runQaAcceptanceIfRequested({pool,port,env=process.env}){
   const base='http://127.0.0.1:'+Number(port);
   let finalResult;
   try{
-    const result=config.wave===KNOWLEDGE_CENTER_WAVE
+    const result=config.wave===CUSTOMER_SALES_DOCUMENTS_857_WAVE
+       ?await runCustomerSalesDocuments857Acceptance({pool,base,secret:config.secret,env,
+         aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
+         helpers:{qaAccountSession,ensureActiveRole}})
+       :config.wave===PURCHASE_INTENT_881_WAVE
+       ?await runPurchaseIntent881Acceptance({pool,base,secret:config.secret,
+         aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
+         helpers:{requestJson,qaAccountSession,ensureActiveRole}})
+       :config.wave===PRICE_COMPARISON_16_WAVE
+       ?await runPriceComparison16Acceptance({pool,base,secret:config.secret,
+         aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
+         helpers:{requestJson,qaAccountSession,ensureActiveRole}})
+       :config.wave===RECEIPT_INTELLIGENCE_860_WAVE
+       ?await runReceiptIntelligence860Acceptance({pool,base,secret:config.secret,env,
+         aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
+         helpers:{requestJson,qaAccountSession,ensureActiveRole}})
+       :config.wave===RECEIPT_VARIANCE_860_WAVE
+       ?await runReceiptVariance860Acceptance({pool,base,secret:config.secret,env,
+         aliases:{merchant:MERCHANT_ALIAS},helpers:{qaAccountSession,ensureActiveRole}})
+       :config.wave===PURCHASE_DOCUMENTS_856_WAVE
+       ?await runPurchaseDocuments856Acceptance({pool,base,secret:config.secret,
+         aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
+         helpers:{requestJson,requestBinary,expectStatus,qaAccountSession,ensureActiveRole}})
+       :config.wave===PREPARED_REMOVAL_877_WAVE
+       ?await runPreparedRemoval877Acceptance({pool,base,secret:config.secret,
+         aliases:{merchant:MERCHANT_ALIAS},helpers:{requestJson,expectStatus,qaAccountSession,ensureActiveRole}})
+       :config.wave===INVENTORY_ORIGIN_841_WAVE
+       ?await runInventoryOrigin841Acceptance({pool,base,secret:config.secret,
+         aliases:{merchant:MERCHANT_ALIAS},helpers:{requestJson,expectStatus,qaAccountSession,ensureActiveRole}})
+       :config.wave===PROFILE_FINANCE_MONEY_871_WAVE
+       ?await runProfileFinanceMoney871Acceptance({
+         pool,base,secret:config.secret,
+         aliases:{customer:CUSTOMER_ALIAS,other:MERCHANT_ALIAS},
+         helpers:{requestJson,expectStatus,qaAccountSession,ensureActiveRole}
+       })
+       :config.wave===INVENTORY_LOCATION_READ_862_WAVE
+      ?await runInventoryLocationRead862Acceptance({
+        pool,base,secret:config.secret,env,
+        aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
+        helpers:{requestJson,expectStatus,qaAccountSession}
+      })
+      :config.wave===KNOWLEDGE_CENTER_WAVE
       ?await runKnowledgeCenterAcceptance({
         pool,base,secret:config.secret,env,
         aliases:{customer:CUSTOMER_ALIAS,merchant:MERCHANT_ALIAS,supplier:SUPPLIER_ALIAS,
@@ -6545,13 +6629,19 @@ export async function runQaAcceptanceIfRequested({pool,port,env=process.env}){
           ?await runCustomerExperienceAcceptance({pool,base,secret:config.secret})
           :await runCustomerOnboarding({pool,base,secret:config.secret});
     finalResult=result;
-    console.log('QA_ACCEPTANCE_RESULT '+JSON.stringify(result));
   }catch(error){
     finalResult={status:'FAIL',wave:config.wave,reason:clean(error?.message||'QA acceptance failed.',240)};
-    console.error('QA_ACCEPTANCE_RESULT '+JSON.stringify(finalResult));
   }finally{
-    await restoreAutomationCredentials(pool).catch(error=>console.error('QA credential restore failed:',clean(error?.message,200)));
+    try{
+      await restoreAutomationCredentials(pool);
+    }catch{
+      finalResult={status:'FAIL',wave:config.wave,reason:'QA credential restore failed.'};
+    }
   }
+  // A terminal PASS includes restoration of every temporary QA credential.
+  // Publish one result only after the cleanup outcome is known.
+  if(finalResult.status==='PASS')console.log('QA_ACCEPTANCE_RESULT '+JSON.stringify(finalResult));
+  else console.error('QA_ACCEPTANCE_RESULT '+JSON.stringify(finalResult));
   return finalResult;
 }
 
@@ -6562,3 +6652,6 @@ export {
 
 export {MERCHANT_GOVERNANCE_V1_WAVE};
 export {MERCHANT_COUNTER_ORDERS_V1_WAVE};
+export {RECEIPT_VARIANCE_860_WAVE};
+export {RECEIPT_INTELLIGENCE_860_WAVE};
+export {CUSTOMER_SALES_DOCUMENTS_857_WAVE};
