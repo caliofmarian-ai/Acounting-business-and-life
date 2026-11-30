@@ -20,7 +20,9 @@ const rows=arr=>({rows:arr,rowCount:arr.length});
 function dbMock(onQuery){const calls=[];const db={calls,async connect(){return{async query(sql,args){calls.push({sql:String(sql).replace(/\s+/g,' ').trim(),args});return onQuery(sql,args)},release(){calls.push({sql:'release'})}}},
   async query(sql,args){calls.push({sql:String(sql).replace(/\s+/g,' ').trim(),args});return onQuery(sql,args)}};return db;}
 test('operator permissions never allow money, refunds, stock mutation or staff administration',()=>{
-  assert.deepEqual(merchantTeamPermissions('order_operator'),['orders.voice_draft','orders.read']);
+  assert.deepEqual(merchantTeamPermissions('order_operator'),['orders.voice_draft','orders.read','orders.create']);
+  for(const role of ['manager','order_operator','temporary'])assert.ok(merchantTeamPermissions(role).includes('orders.create'));
+  assert.equal(merchantTeamPermissions('stock_helper').includes('orders.create'),false);
   assert.deepEqual(merchantTeamPermissions('stock_helper'),['stock.read']);
   for(const role of ['manager','order_operator','temporary','stock_helper'])
     assert.equal(merchantTeamPermissions(role).some(p=>p.includes('money')||p.includes('payment')||p.includes('refund')||p.includes('write')||p.includes('manage')),false);

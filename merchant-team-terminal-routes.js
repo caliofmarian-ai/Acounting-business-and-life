@@ -7,7 +7,7 @@ import {readFileSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
-  TERMINAL_COOKIE,forbidOwnerSession,terminalCookieValue,terminalCsrf,verifyTerminalCsrf,
+  TERMINAL_COOKIE,assertStaffOnlyRequest,terminalRequestToken,terminalCookieValue,terminalCsrf,
   issueMerchantTeamPairing,listPairingOperators,activateMerchantTeamTerminal,
   resolveMerchantTeamTerminal,endMerchantTeamTerminal
 } from './merchant-team-terminal-core.js';
@@ -16,7 +16,7 @@ const root=dirname(fileURLToPath(import.meta.url));
 const failure=(status,code,message)=>Object.assign(new Error(message),{status,code});
 const positive=v=>Number.isSafeInteger(Number(v))&&Number(v)>0;
 const safeErrors=new Set([
-  'OPERATOR_TERMINAL_UNAVAILABLE','OPERATOR_OWNER_SESSION','OPERATOR_SESSION_REQUIRED',
+  'OPERATOR_TERMINAL_UNAVAILABLE','OPERATOR_OWNER_SESSION','OPERATOR_SESSION_REQUIRED','OPERATOR_SESSION_ACTIVE',
   'OPERATOR_PAIR_INVALID','OPERATOR_PAIR_LIMIT','OPERATOR_PIN_REJECTED',
   'OPERATOR_PERMISSION_DENIED','OPERATOR_CSRF_REQUIRED',
   'TEAM_OWNER_REQUIRED','TEAM_OWNER_STEP_UP_REQUIRED','TEAM_OPERATOR_INACTIVE',
@@ -27,16 +27,7 @@ const safeErrors=new Set([
 ]);
 const cookieHeader=req=>String(req.headers?.cookie||'');
 const sessionToken=req=>terminalCookieValue(cookieHeader(req));
-const noOwner=req=>{
-  forbidOwnerSession(cookieHeader(req));
-  // The canonical account gateway also accepts Authorization bearers.
-  // A distinct operator cookie must never coexist with any owner credential.
-  const authorization=Object.entries(req.headers||{}).some(([name,value])=>
-    name.toLowerCase()==='authorization'&&String(value??'').trim().length>0);
-  if(authorization||req.ablSessionToken)
-    throw failure(409,'OPERATOR_OWNER_SESSION',
-      'Sign out of the primary Business & Life account before opening a staff terminal on this browser.');
-};
+const noOwner=assertStaffOnlyRequest;
 const sessionCookie=(token,maxAge)=>`${TERMINAL_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
 const flag=env=>env.MERCHANT_TEAM_ENABLED==='1'&&env.MERCHANT_TEAM_TERMINAL_ENABLED==='1';
 // A staff terminal does not receive raw unit costs, Inventory bindings, supplier
@@ -93,11 +84,8 @@ export function installMerchantTeamTerminalRoutes(app,{
   };
   const post=(path,fn)=>bodyMiddleware?app.post(path,bodyMiddleware,response(fn)):app.post(path,response(fn));
   const requireSession=async(req,permission=null,csrf=false)=>{
-    noOwner(req);
-    const token=sessionToken(req);
+    const token=terminalRequestToken(req,{secret,csrf});
     const state=await resolveMerchantTeamTerminal(db,{token,secret,permission,now:now()});
-    if(csrf&&!verifyTerminalCsrf(secret,token,req.headers?.['x-team-csrf-token']))
-      throw failure(403,'OPERATOR_CSRF_REQUIRED','Refresh the staff page and try again.');
     return{...state,token};
   };
   const ownerAuth=async req=>{
@@ -140,7 +128,17 @@ export function installMerchantTeamTerminalRoutes(app,{
   });
   post('/api/orders/operator/pair/start',async(req,res)=>{
     noOwner(req);
-    if(sessionToken(req))throw failure(409,'OPERATOR_OWNER_SESSION','End your previous staff shift before switching operators.');
+    if(sessionToken(req)){
+      try{
+        await resolveMerchantTeamTerminal(db,{token:sessionToken(req),secret,permission:null,now:now()});
+        throw failure(409,'OPERATOR_SESSION_ACTIVE','End your previous staff shift before switching operators.');
+      }catch(error){
+        // A browser reload loses the old CSRF value but retains its HttpOnly
+        // cookie. Only a conclusively invalid shift may be replaced with a
+        // fresh pairing code + PIN. Database errors never imply permission.
+        if(error?.status!==401||error?.code!=='OPERATOR_SESSION_REQUIRED')throw error;
+      }
+    }
     const result=await activateMerchantTeamTerminal(db,{code:req.body?.pair_code,
       operatorId:req.body?.operator_id,pin:req.body?.pin,secret,pepper,now:now()});
     const remaining=Math.max(1,Math.min(8*3600,Math.floor((Date.parse(result.expires_at)-now().getTime())/1000)));
@@ -152,14 +150,19 @@ export function installMerchantTeamTerminalRoutes(app,{
     const state=await requireSession(req,null);
     return{active:true,business_id:state.business_id,operator:{id:state.operator_id,
       name:state.name,role:state.role,permissions:state.permissions},
+      session_id:state.session_id,draft_session_id:state.voice_session_id,
       expires_at:state.expires_at,csrf_token:terminalCsrf(secret,state.token),
       capabilities:{voice_draft:state.permissions.includes('orders.voice_draft'),
-        order_create:false,money:false,refund:false,admin:false}};
+        ai_draft:env.ORDER_VOICE_AI_ENABLED==='1'&&state.permissions.includes('orders.voice_draft'),
+        order_create:env.MERCHANT_TEAM_ORDER_CREATE_ENABLED==='1'&&state.permissions.includes('orders.create'),
+        money:false,refund:false,admin:false}};
   }));
-  post('/api/orders/operator/logout',async(req,res)=>{
-    const state=await requireSession(req,null,true);
-    await endMerchantTeamTerminal(db,{token:state.token,secret});
-    res.set('Set-Cookie',sessionCookie('',0));
+  post('/api/orders/operator/logout',async req=>{
+    const token=terminalRequestToken(req,{secret,csrf:true});
+    await endMerchantTeamTerminal(db,{token,secret});
+    // Keep the now-inert cookie until expiry or a fresh pairing replaces it.
+    // A delayed logout response from another tab must not delete the newer
+    // shift's cookie. PostgreSQL revocation is the authority for every request.
     return{ended:true};
   });
   app.get('/api/orders/operator/catalog',response(async req=>{
@@ -202,19 +205,23 @@ export function installMerchantTeamTerminalRoutes(app,{
     await requireSession(req,'orders.voice_draft');
     return{...output,operator_id:state.operator_id,creates_orders:false};
   });
-  post('/api/orders/operator/voice/quote',async req=>{
+  const quote=source=>async req=>{
     const state=await requireSession(req,'orders.voice_draft',true);
     if(typeof quoteForDraft!=='function'||typeof applyTurn!=='function')
       throw failure(503,'ORDER_VOICE_NOT_CONFIGURED','Voice quoting is unavailable.');
-    if(req.body?.consent!==true||!req.body?.draft||typeof req.body.draft!=='object'||
+    if((source==='voice'&&req.body?.consent!==true)||!req.body?.draft||typeof req.body.draft!=='object'||
        JSON.stringify(req.body.draft).length>40000)throw failure(400,'ORDER_VOICE_BAD_REQUEST','Review the current draft.');
     const catalog=staffOrderCatalog(await catalogForBusiness(state.business_id));
     const checked=applyTurn({businessId:state.business_id,sessionId:state.voice_session_id,
       catalog,previousDraft:req.body.draft,turn:{operations:[]}}).draft;
-    const quote=await quoteForDraft({...state,draft:checked});
+    const quote=await quoteForDraft({...state,draft:checked,source});
     await requireSession(req,'orders.voice_draft');
     return{...quote,operator_id:state.operator_id,creates_orders:false};
-  });
+  };
+  post('/api/orders/operator/voice/quote',quote('voice'));
+  // A manually selected Catalog draft never invokes AI or transmits a spoken
+  // instruction. It follows the identical exact-business validation and quote.
+  post('/api/orders/operator/quote',quote('manual_counter'));
   // Deliberately no /create, /payment, /refund, /stock-write, /admin endpoint.
   return{enabled};
 }

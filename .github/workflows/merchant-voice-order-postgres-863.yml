@@ -36,10 +36,21 @@ jobs:
       VOICE_ORDER_TEST_DB_URL: postgres://postgres:postgres@127.0.0.1:5432/abl_voice_ci
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify literal PR/dispatch source revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - run: npm install --global npm@10.8.2
+      - name: Install pinned npm in a writable runner directory
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/npm" npm@10.8.2
+          echo "$RUNNER_TEMP/npm/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/npm/bin/npm" --version
       - run: npm ci
       - name: Verify exactly-once order and stock locks on disposable PostgreSQL
         run: node --test tests/merchant-voice-order-postgres.test.js

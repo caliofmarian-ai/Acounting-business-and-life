@@ -12,10 +12,10 @@ const goodId=x=>Number.isSafeInteger(Number(x))&&Number(x)>0;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const shiftTokenPattern=/^[A-Za-z0-9_-]{38,128}$/;
 const permissions=Object.freeze({
-  manager:['orders.voice_draft','orders.read','stock.read'],
-  order_operator:['orders.voice_draft','orders.read'],
+  manager:['orders.voice_draft','orders.read','orders.create','stock.read'],
+  order_operator:['orders.voice_draft','orders.read','orders.create'],
   stock_helper:['stock.read'],
-  temporary:['orders.voice_draft','orders.read']
+  temporary:['orders.voice_draft','orders.read','orders.create']
 });
 const err=(status,code,message)=>Object.assign(new Error(message),{status,code});
 export const MERCHANT_TEAM_ROLES=Object.freeze(Object.keys(permissions));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {authoritativeVoiceOrderQuote} from '../merchant-voice-order-quote.js';
+import {authoritativeVoiceOrderQuote,verifyVoiceOrderSignedQuote} from '../merchant-voice-order-quote.js';
 const secret=Buffer.from('0123456789abcdef0123456789abcdef');
 const context={accountId:44,businessId:7,sessionId:'test-session',secret,now:new Date('2026-10-30T23:00:00Z')};
 const draft={status:'unposted_draft',business_id:7,session_id:'test-session',customer_name:'Ana',lines:[{source_kind:'marketplace_product',product_id:11,quantity:2,variant_id:null,modifier_option_ids:[]}]};
@@ -31,4 +31,12 @@ test('reject product ID, variant ID and modifier difference',()=>{
 test('reject altered or inconsistent canonical total',()=>{
   assert.throws(()=>quote({snapshots:[{...row,line_total:'700.00'}]}),{code:'VOICE_QUOTE_STALE'});
   assert.throws(()=>quote({snapshots:[{...row,unit_price_snapshot:-1}]}),{code:'VOICE_QUOTE_STALE'});
+});
+test('manual source is server-signed and cannot be changed into a voice attribution',()=>{
+ const voice=quote(),manual=quote({source:'manual_counter'});
+ assert.equal(voice.quote.order_source,'voice');assert.equal(manual.quote.order_source,'manual_counter');
+ assert.notEqual(voice.signature,manual.signature);
+ assert.equal(verifyVoiceOrderSignedQuote({...context,signedQuote:manual}).quote.order_source,'manual_counter');
+ assert.throws(()=>verifyVoiceOrderSignedQuote({...context,signedQuote:{...manual,quote:{...manual.quote,order_source:'voice'}}}),{code:'VOICE_CONFIRM_QUOTE_INVALID'});
+ assert.throws(()=>quote({source:'api_injected'}),{code:'VOICE_CONFIRM_QUOTE_INVALID'});
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {signV2SessionToken} from '../auth-session-core.js';
 import {hashOperatorPin} from '../merchant-team-operators.js';
 import {
- TERMINAL_COOKIE,terminalCookieValue,forbidOwnerSession,terminalCsrf,verifyTerminalCsrf,
+ TERMINAL_COOKIE,terminalCookieValue,forbidOwnerSession,assertStaffOnlyRequest,terminalRequestToken,terminalCsrf,verifyTerminalCsrf,
  terminalSessionBinding,issueMerchantTeamPairing,listPairingOperators,
  activateMerchantTeamTerminal,resolveMerchantTeamTerminal,endMerchantTeamTerminal
 } from '../merchant-team-terminal-core.js';
@@ -16,10 +16,11 @@ const operatorId='12ada236-d4ae-4d4f-8410-c2f2b7cbacfa';
 const rows=x=>({rows:x,rowCount:x.length});
 const fixture=async()=>{
  const hash=await hashOperatorPin('483921',{pepper:PEPPER});
- const state={pair:null,session:null,operator:{id:operatorId,display_name:'Mother',role:'order_operator',is_active:true,
+ const state={clock:at,pair:null,session:null,operator:{id:operatorId,display_name:'Mother',role:'order_operator',is_active:true,
   expires_at:null,revoked_at:null,pin_salt:hash.salt,pin_hash:hash.hash},disabled:false,attempts:0,commits:0,rollbacks:0,events:[]};
  const query=async(sql,args=[])=>{
   const q=String(sql).replace(/\s+/g,' ').trim();
+  if(q==='SELECT clock_timestamp() AS terminal_now')return rows([{terminal_now:state.clock}]);
   if(q==='BEGIN'||q==='COMMIT'||q==='ROLLBACK'){
     if(q==='COMMIT')state.commits++;if(q==='ROLLBACK')state.rollbacks++;return rows([]);
   }
@@ -40,7 +41,12 @@ const fixture=async()=>{
     return rows([{...state.session,session_expires_at:state.session.session_expires_at,
       session_revoked:state.session.session_revoked||null,operator_expires_at:null,operator_revoked:null}]);
   }
-  if(q.startsWith('UPDATE merchant_team_terminal_sessions')){state.session.session_revoked=at;return rows([{id:state.session.session_id}])}
+  if(q.startsWith('UPDATE merchant_team_terminal_sessions')){
+    if(!state.session||state.session.token_digest!==args[0]||state.session.session_revoked)return rows([]);
+    state.session.session_revoked=at;
+    return rows([{id:state.session.session_id,business_id:state.session.business_id,
+      operator_id:state.session.operator_id,owner_account_id:state.session.owner_account_id}]);
+  }
   throw new Error('Unexpected SQL: '+q);
  };
  const db={query,async connect(){return{query,release(){}}}};
@@ -57,6 +63,23 @@ test('CSRF and voice draft context bind to different operator token, never accou
  assert.match(token,/^[a-f0-9]{64}$/);assert.equal(verifyTerminalCsrf(SECRET,a,token),true);
  assert.equal(verifyTerminalCsrf(SECRET,b,token),false);
  assert.notEqual(terminalSessionBinding(SECRET,a,operatorId,7),terminalSessionBinding(SECRET,b,operatorId,7));
+});
+test('shared staff request guard rejects every owner credential and requires token-bound CSRF for writes',()=>{
+ const token='a'.repeat(48),cookie=`${TERMINAL_COOKIE}=${token}`;
+ for(const req of [
+   {headers:{cookie:cookie+'; __Host-abl_session=owner'}},
+   {headers:{cookie,authorization:'Bearer owner'}},
+   {headers:{cookie,Authorization:'Bearer owner'}},
+   {headers:{cookie},ablSessionToken:'owner'}
+ ])assert.throws(()=>assertStaffOnlyRequest(req),e=>e.code==='OPERATOR_OWNER_SESSION');
+ assert.equal(terminalRequestToken({headers:{cookie}},{secret:SECRET}),token);
+ assert.throws(()=>terminalRequestToken({headers:{}},{secret:SECRET}),e=>e.code==='OPERATOR_SESSION_REQUIRED');
+ for(const header of [undefined,terminalCsrf(SECRET,'b'.repeat(48))]){
+   assert.throws(()=>terminalRequestToken({headers:{cookie,'x-team-csrf-token':header}},
+     {secret:SECRET,csrf:true}),e=>e.code==='OPERATOR_CSRF_REQUIRED');
+ }
+ assert.equal(terminalRequestToken({headers:{cookie,'x-team-csrf-token':terminalCsrf(SECRET,token)}},
+   {secret:SECRET,csrf:true}),token);
 });
 test('owner generates one-time 10-minute pairing after account step-up; no other accounts',async()=>{
  const {db,state}=await fixture();const p=await issueMerchantTeamPairing(db,{businessId:7,accountId:8,
@@ -95,4 +118,51 @@ test('no worker can reuse a consumed pairing code, even with valid PIN',async()=
   tokenSecret:TOKEN_SECRET,secret:SECRET,now:at});
  await activateMerchantTeamTerminal(db,{code:p.pair_code,operatorId,pin:'483921',secret:SECRET,pepper:PEPPER,now:at});
  await assert.rejects(activateMerchantTeamTerminal(db,{code:p.pair_code,operatorId,pin:'483921',secret:SECRET,pepper:PEPPER,now:at}),e=>e.code==='OPERATOR_PAIR_INVALID');
+});
+test('ending a disabled or expired worker token is idempotent and records only one transition',async()=>{
+ for(const condition of ['disabled','expired','revoked']){
+   const {db,state}=await fixture();
+   const pair=await issueMerchantTeamPairing(db,{businessId:7,accountId:8,token:ownerToken,
+     tokenSecret:TOKEN_SECRET,secret:SECRET,now:at});
+   const login=await activateMerchantTeamTerminal(db,{code:pair.pair_code,operatorId,pin:'483921',
+     secret:SECRET,pepper:PEPPER,now:at});
+   if(condition==='disabled')state.disabled=true;
+   if(condition==='expired')state.session.session_expires_at=new Date(at.getTime()-1000);
+   if(condition==='revoked')state.session.session_revoked=at;
+   const events=state.events.length;
+   assert.deepEqual(await endMerchantTeamTerminal(db,{token:login.token,secret:SECRET}),{ended:true});
+   assert.deepEqual(await endMerchantTeamTerminal(db,{token:login.token,secret:SECRET}),{ended:true});
+   assert.equal(state.events.length-events,condition==='revoked'?0:1);
+ }
+});
+test('ending an absent token reveals no session information and cannot revoke another token',async()=>{
+ const {db,state}=await fixture();
+ const pair=await issueMerchantTeamPairing(db,{businessId:7,accountId:8,token:ownerToken,
+   tokenSecret:TOKEN_SECRET,secret:SECRET,now:at});
+ const login=await activateMerchantTeamTerminal(db,{code:pair.pair_code,operatorId,pin:'483921',
+   secret:SECRET,pepper:PEPPER,now:at});
+ const events=state.events.length;
+ assert.deepEqual(await endMerchantTeamTerminal(db,{token:'x'.repeat(48),secret:SECRET}),{ended:true});
+ assert.equal(state.events.length,events);assert.equal(state.session.session_revoked,undefined);
+ assert.equal((await resolveMerchantTeamTerminal(db,{token:login.token,secret:SECRET,now:at})).operator_id,operatorId);
+});
+test('fresh database time governs session expiry and an old caller clock cannot extend it',async()=>{
+ const {db,state}=await fixture();
+ const pair=await issueMerchantTeamPairing(db,{businessId:7,accountId:8,token:ownerToken,
+   tokenSecret:TOKEN_SECRET,secret:SECRET,now:at});
+ const login=await activateMerchantTeamTerminal(db,{code:pair.pair_code,operatorId,pin:'483921',
+   secret:SECRET,pepper:PEPPER,now:at});
+ state.clock=new Date(Date.parse(login.expires_at)+1000);
+ await assert.rejects(resolveMerchantTeamTerminal(db,{token:login.token,secret:SECRET,now:at}),
+   e=>e.code==='OPERATOR_SESSION_REQUIRED');
+});
+test('missing database clock fails closed instead of trusting the request-start timestamp',async()=>{
+ const {db,state}=await fixture();
+ const pair=await issueMerchantTeamPairing(db,{businessId:7,accountId:8,token:ownerToken,
+   tokenSecret:TOKEN_SECRET,secret:SECRET,now:at});
+ const login=await activateMerchantTeamTerminal(db,{code:pair.pair_code,operatorId,pin:'483921',
+   secret:SECRET,pepper:PEPPER,now:at});
+ state.clock=null;
+ await assert.rejects(resolveMerchantTeamTerminal(db,{token:login.token,secret:SECRET,now:at}),
+   e=>e.status===503&&e.code==='OPERATOR_TERMINAL_UNAVAILABLE');
 });

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import pg from 'pg';
 import {signV2SessionToken} from '../auth-session-core.js';
+import {recordCompanyTestEligibilityExemption} from '../account-safety-eligibility-core.js';
 
 if(process.env.STAFF_TERMINAL_HTTP_CI!=='1'||process.env.PGDATABASE!=='abl_terminal_http_ci'||process.env.DATABASE_URL)
   throw new Error('Refusing to run staff terminal HTTP test outside isolated CI database');
@@ -24,7 +25,7 @@ function expect(result,status,label){
 
 try{
   // The database is disposable and was just initialized by the real service.
-  await pool.query(`UPDATE accounts SET auth_status='active',email_verified_at=COALESCE(email_verified_at,NOW())
+  await pool.query(`UPDATE accounts SET auth_status='active',email_verified_at=COALESCE(email_verified_at,NOW()),account_mode='company_test',test_role='merchant'
     WHERE id=1`);
   await pool.query(`INSERT INTO profiles(account_id,role,enabled,status)
     VALUES(1,'merchant',TRUE,'active')
@@ -34,6 +35,7 @@ try{
   await pool.query(`INSERT INTO business_memberships(business_id,account_id,membership_role,active)
     VALUES(1,1,'owner',TRUE)
     ON CONFLICT(business_id,account_id) DO UPDATE SET membership_role='owner',active=TRUE`);
+  await recordCompanyTestEligibilityExemption(pool,{accountId:1,source:'disposable_terminal_863'});
   const sid=`ci-terminal-owner-${crypto.randomBytes(8).toString('hex')}`;
   await pool.query(`INSERT INTO account_sessions(session_id,account_id,expires_at,step_up_verified_at)
     VALUES($1,1,NOW()+INTERVAL '1 hour',NOW())`,[sid]);
@@ -67,7 +69,11 @@ try{
   const cookie=cookieHeader.split(';')[0],workerHeaders={Cookie:cookie};
   const session=expect(await request('/api/orders/operator/session',{headers:workerHeaders}),200,'worker identity');
   assert.equal(session.operator.id,operatorId);
-  assert.equal(session.capabilities.money,false);assert.equal(session.capabilities.order_create,false);
+  assert.equal(session.capabilities.money,false);
+  assert.equal(session.capabilities.order_create,process.env.MERCHANT_TEAM_ORDER_CREATE_ENABLED==='1');
+  assert.equal(session.capabilities.ai_draft,false);
+  assert.match(session.session_id,/^[0-9a-f-]{36}$/i);
+  assert.match(session.draft_session_id,/^[a-f0-9]{48}$/);
   assert.match(session.csrf_token,/^[a-f0-9]{64}$/);
   const catalog=expect(await request('/api/orders/operator/catalog',{headers:workerHeaders}),200,'worker Catalog');
   assert.ok(Array.isArray(catalog.products));

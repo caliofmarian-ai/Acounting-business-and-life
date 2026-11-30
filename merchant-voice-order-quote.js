@@ -14,7 +14,8 @@ const cents=amount=>{
 };
 const optionIds=snapshot=>(snapshot?.groups||[]).flatMap(group=>(group.options||[]).map(option=>Number(option.option_id))).sort((a,b)=>a-b);
 const rowKey=row=>voiceOrderLineKey(row.source_kind,row.source_id,row.catalog_variant_id||null,optionIds(row.modifier_snapshot_json));
-export function authoritativeVoiceOrderQuote({draft,snapshots,accountId,sessionId,businessId,secret,now=new Date()}={}){
+export function authoritativeVoiceOrderQuote({draft,snapshots,accountId,sessionId,businessId,secret,source='voice',now=new Date()}={}){
+  if(!['voice','manual_counter'].includes(source))reject('Order source is invalid.','VOICE_CONFIRM_QUOTE_INVALID');
   const proposal=voiceDraftForQuote(draft);
   if(Number(businessId)!==proposal.business_id||draft.session_id!==sessionId||!Number.isSafeInteger(Number(accountId))||Number(accountId)<1)
     reject('Merchant context changed. Start a fresh quote.','VOICE_CONTEXT_STALE');
@@ -37,7 +38,7 @@ export function authoritativeVoiceOrderQuote({draft,snapshots,accountId,sessionI
   if(expected.size||!matched.length)reject('Catalog lines changed. Refresh the draft.');
   const expiry=new Date(now.getTime()+2*60_000);
   const quote={business_id:Number(businessId),operator_account_id:Number(accountId),session_id:sessionId,
-    customer_name:proposal.customer_name,fulfilment_method:'pickup',payment_method:'cash',
+    customer_name:proposal.customer_name,order_source:source,fulfilment_method:'pickup',payment_method:'cash',
     line_items:matched,currency_code:'PHP',subtotal_centavos:subtotal,delivery_fee_centavos:0,
     total_centavos:subtotal,payment_status:'unpaid',issued_at:now.toISOString(),expires_at:expiry.toISOString()};
   const key=Buffer.isBuffer(secret)?secret:Buffer.from(secret||'');
@@ -70,7 +71,8 @@ export function verifyVoiceOrderSignedQuote({signedQuote,accountId,businessId,se
   if(!Number.isFinite(issued)||!Number.isFinite(expires)||!Number.isFinite(clock)||
      expires<=issued||expires-issued>120000||issued>clock+15000||(!allowExpired&&clock>=expires))
     reject('Order quote has expired. Check the current total again.','VOICE_QUOTE_STALE');
-  if(quote.fulfilment_method!=='pickup'||quote.payment_method!=='cash'||
+  if((quote.order_source!=null&&!['voice','manual_counter'].includes(quote.order_source))||
+     quote.fulfilment_method!=='pickup'||quote.payment_method!=='cash'||
      quote.currency_code!=='PHP'||quote.payment_status!=='unpaid'||
      quote.delivery_fee_centavos!==0||typeof quote.customer_name!=='string'||quote.customer_name.length>120)
     reject('Quote payment or delivery terms are invalid.','VOICE_CONFIRM_QUOTE_INVALID');

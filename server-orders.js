@@ -14,6 +14,8 @@ import {passkeyConfig} from './merchant-voice-passkey-core.js';
 import {installMerchantTeamRoutes} from './merchant-team-routes.js';
 import {installMerchantTeamTerminalRoutes} from './merchant-team-terminal-routes.js';
 import {ensureMerchantTeamTerminalSchema} from './merchant-team-terminal-core.js';
+import {ensureMerchantTeamOrderAttributionSchema} from './merchant-team-order-attribution.js';
+import {ensureMerchantTeamOrderConfirmationSchema,installMerchantTeamOrderConfirmation} from './merchant-team-order-confirm.js';
 import {applyVoiceOrderTurn,voiceDraftForQuote} from './merchant-voice-order-core.js';
 import {interpretVoiceOrderText} from './merchant-voice-order-provider.js';
 import {authoritativeVoiceOrderQuote} from './merchant-voice-order-quote.js';
@@ -265,6 +267,10 @@ async function initDb() {
   if(process.env.ORDER_VOICE_CREATE_ENABLED==='1')await ensureVoiceOrderSubmissionSchema(pool);
   if(process.env.MERCHANT_TEAM_ENABLED==='1')await ensureMerchantTeamSchema(pool);
   if(process.env.MERCHANT_TEAM_ENABLED==='1'&&process.env.MERCHANT_TEAM_TERMINAL_ENABLED==='1')await ensureMerchantTeamTerminalSchema(pool);
+  if(process.env.MERCHANT_TEAM_ENABLED==='1'&&process.env.MERCHANT_TEAM_TERMINAL_ENABLED==='1'&&process.env.MERCHANT_TEAM_ORDER_CREATE_ENABLED==='1'){
+    await ensureMerchantTeamOrderAttributionSchema(pool);
+    await ensureMerchantTeamOrderConfirmationSchema(pool);
+  }
   if(process.env.ORDER_VOICE_UI_ENABLED==='1'&&passkeyConfig().ready)await ensureMerchantVoicePasskeySchema(pool);
 }
 
@@ -407,13 +413,23 @@ installMerchantTeamTerminalRoutes(app,{
     [businessId])).rows,
   interpretTurn:input=>interpretVoiceOrderText({...input,env:process.env}),
   applyTurn:applyVoiceOrderTurn,
-  quoteForDraft:async({business_id,owner_account_id,voice_session_id,draft})=>{
+  quoteForDraft:async({business_id,owner_account_id,voice_session_id,draft,source='voice'})=>{
     const items=voiceDraftForQuote(draft).items;
     const snapshots=await merchantCounterSnapshots(pool,{businessId:business_id,items});
     return authoritativeVoiceOrderQuote({draft,snapshots,accountId:owner_account_id,
-      sessionId:voice_session_id,businessId:business_id,secret:merchantVoiceSigningSecret});
+      sessionId:voice_session_id,businessId:business_id,secret:merchantVoiceSigningSecret,source});
   },
   chargeAiQuota:input=>chargeVoiceOrderQuota(pool,input)
+});
+installMerchantTeamOrderConfirmation(app,{
+  db:pool,bodyMiddleware:body,
+  secret:process.env.MERCHANT_TEAM_SECRET||'',pepper:process.env.MERCHANT_TEAM_PIN_PEPPER||'',
+  quoteSecret:merchantVoiceSigningSecret,
+  canonicalSnapshots:(client,{businessId,items})=>merchantCounterSnapshots(client,{businessId,items}),
+  createCanonicalOrder:createOrder,orderDetail,
+  checkCreateVelocity:({accountId,businessId})=>enforceHighRiskVelocity(pool,{
+    actorAccountId:accountId,actionCode:'order_create',subjectType:'business',subjectId:businessId
+  })
 });
 let merchantVoiceConfirmation=null;
 const merchantVoicePasskey=installMerchantVoicePasskeyRoutes(app,{

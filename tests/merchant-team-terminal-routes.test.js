@@ -1,33 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import {hashOperatorPin} from '../merchant-team-operators.js';
 import {installMerchantTeamTerminalRoutes,staffOrderCatalog} from '../merchant-team-terminal-routes.js';
 import {TERMINAL_COOKIE,terminalCsrf} from '../merchant-team-terminal-core.js';
 const secret='test-terminal-session-secret-very-long-for-HMAC';
 const token=crypto.randomBytes(36).toString('base64url');
 const workerId='12ada236-d4ae-4d4f-8410-c2f2b7cbacfa';
 const current=new Date('2026-10-31T10:00:00Z');
-function rig({terminal=true,ai=true,role='order_operator',sessionActive=()=>true,
-  catalogLoader=null,ordersLoader=null}={}){
+function rig({terminal=true,ai=true,create=false,role='order_operator',sessionActive=()=>true,
+  catalogLoader=null,ordersLoader=null,queryOverride=null}={}){
  const handlers=new Map(),routes=[];
  const method=verb=>(path,...args)=>{handlers.set(`${verb} ${path}`,args.at(-1));routes.push(`${verb} ${path}`)};
  const app={get:method('GET'),post:method('POST')};
- const calls=[];
- const db={async connect(){return{async query(){return{rows:[],rowCount:0}},release(){}}},async query(sql,args=[]){
+ const calls=[];let sessionEnded=false;
+ const db={async connect(){return{query:db.query.bind(db),release(){}}},async query(sql,args=[]){
    calls.push({sql,args});
    const text=String(sql);
+   if(queryOverride){const result=await queryOverride(text,args);if(result!==undefined)return result;}
+   if(text==='SELECT clock_timestamp() AS terminal_now')return{rows:[{terminal_now:current}],rowCount:1};
    if(text.includes('FROM merchant_team_terminal_sessions s')){
-     if(!sessionActive())return{rows:[],rowCount:0};
+     if(sessionEnded||!sessionActive())return{rows:[],rowCount:0};
      return{rows:[{
      session_id:'b46c7223-4d08-4dfa-8aa4-f8667e5a1c21',business_id:7,owner_account_id:31,
      operator_id:workerId,display_name:'Mother',role,is_active:true,operator_revoked:null,
      session_revoked:null,session_expires_at:new Date('2026-10-31T18:00:00Z'),operator_expires_at:null
    }],rowCount:1};
    }
+   if(text.startsWith('UPDATE merchant_team_terminal_sessions SET revoked_at')){
+     if(sessionEnded)return{rows:[],rowCount:0};
+     sessionEnded=true;
+     return{rows:[{id:'b46c7223-4d08-4dfa-8aa4-f8667e5a1c21',business_id:7,
+       owner_account_id:31,operator_id:workerId}],rowCount:1};
+   }
    return{rows:[],rowCount:0};
  }};
  const config={MERCHANT_TEAM_ENABLED:'1',MERCHANT_TEAM_TERMINAL_ENABLED:terminal?'1':'0',
-   ORDER_VOICE_AI_ENABLED:ai?'1':'0'};
+   ORDER_VOICE_AI_ENABLED:ai?'1':'0',MERCHANT_TEAM_ORDER_CREATE_ENABLED:create?'1':'0'};
  installMerchantTeamTerminalRoutes(app,{db,env:config,requireMerchant:async()=>{throw Object.assign(new Error('Forbidden'),{status:403})},
    secret,pepper:'pin-pepper-for-testing-must-be-long',tokenSecret:'owner-secret-for-testing-must-be-long',now:()=>current,
    catalogForBusiness:async id=>{calls.push({catalog:id});return catalogLoader?
@@ -36,7 +45,9 @@ function rig({terminal=true,ai=true,role='order_operator',sessionActive=()=>true
      ordersLoader(id):[{id:1,order_number:'BL-1',order_status:'preparing',payment_status:'unpaid',total:'129',customer_contact:'private-email'}]},
    interpretTurn:async()=>({operations:[{action:'readback'}]}),
    applyTurn:({businessId,sessionId,previousDraft})=>({draft:previousDraft||{business_id:businessId,session_id:sessionId,lines:[]}}),
-   chargeAiQuota:async()=>{},quoteForDraft:async()=>({status:'quote_only',quote:{total_centavos:12900}})
+   chargeAiQuota:async()=>{},quoteForDraft:async args=>{
+     calls.push({quote:args});return{status:'quote_only',quote:{total_centavos:12900}};
+   }
  });
  const request=async(verb,path,{body={},cookie=`${TERMINAL_COOKIE}=${token}`,headers={},ablSessionToken=null}={})=>{
    let status=200,data=null,html=null,ended=false,headersOut={};
@@ -78,6 +89,7 @@ test('all restricted staff endpoints reject simultaneous account bearer and oper
   ['GET','/api/orders/operator/orders'],
   ['POST','/api/orders/operator/voice/turn'],
   ['POST','/api/orders/operator/voice/quote'],
+  ['POST','/api/orders/operator/quote'],
   ['POST','/api/orders/operator/pair/operators'],
   ['POST','/api/orders/operator/pair/start'],
   ['POST','/api/orders/operator/logout']
@@ -119,6 +131,30 @@ test('staff session returns a CSRF secret but no account token or Money permissi
  assert.equal(r.data.capabilities.order_create,false);
  assert.match(r.data.csrf_token,/^[a-f0-9]{64}$/);
  assert.equal(JSON.stringify(r.data).includes('test-terminal-session-secret'),false);
+ assert.equal(r.data.session_id,'b46c7223-4d08-4dfa-8aa4-f8667e5a1c21');
+ assert.match(r.data.draft_session_id,/^[a-f0-9]{48}$/);
+});
+test('session reports provider and posting capabilities from separate flags and operator permissions',async()=>{
+ const {request}=rig({ai:false,create:true});
+ const r=await request('GET','/api/orders/operator/session');
+ assert.equal(r.status,200);assert.equal(r.data.capabilities.ai_draft,false);
+ assert.equal(r.data.capabilities.voice_draft,true);assert.equal(r.data.capabilities.order_create,true);
+ const helper=await rig({role:'stock_helper',ai:true,create:true}).request('GET','/api/orders/operator/session');
+ assert.equal(helper.data.capabilities.ai_draft,false);assert.equal(helper.data.capabilities.order_create,false);
+});
+test('manual Catalog quote works with AI disabled, requires CSRF, and labels its source without consent',async()=>{
+ const {request,calls}=rig({ai:false});
+ const body={draft:{business_id:7,lines:[]}};
+ const denied=await request('POST','/api/orders/operator/quote',{body});
+ assert.equal(denied.status,403);assert.equal(denied.data.code,'OPERATOR_CSRF_REQUIRED');
+ const result=await request('POST','/api/orders/operator/quote',{
+   body,headers:{'x-team-csrf-token':terminalCsrf(secret,token)}});
+ assert.equal(result.status,200);assert.equal(result.data.creates_orders,false);
+ assert.equal(calls.filter(x=>x.quote).length,1);
+ assert.equal(calls.find(x=>x.quote).quote.source,'manual_counter');
+ const voice=await request('POST','/api/orders/operator/voice/quote',{
+   body,headers:{'x-team-csrf-token':terminalCsrf(secret,token)}});
+ assert.equal(voice.status,400,'voice quotes retain the explicit consent boundary');
 });
 test('every staff AI write requires same-session CSRF and separate affirmative consent',async()=>{
  const {request}=rig();const fail=await request('POST','/api/orders/operator/voice/turn',{
@@ -192,4 +228,101 @@ test('revoking an operator during a pending Orders read suppresses the late priv
  assert.doesNotMatch(JSON.stringify(r.data),/private-order-after-revocation/);
  assert.equal(calls.filter(x=>String(x.sql||'').includes('FROM merchant_team_terminal_sessions s')).length,2,
    'the second authorization check follows the awaited Orders read');
+});
+
+test('explicit logout releases a revoked or expired shift with valid CSRF and is idempotent',async()=>{
+ for(const active of [true,false]){
+   const {request,calls}=rig({sessionActive:()=>active});
+   const options={headers:{'x-team-csrf-token':terminalCsrf(secret,token)}};
+   const first=await request('POST','/api/orders/operator/logout',options);
+   const second=await request('POST','/api/orders/operator/logout',options);
+   for(const result of [first,second]){
+     assert.equal(result.status,200);assert.deepEqual(result.data,{ended:true});
+     assert.equal(result.headers['Set-Cookie'],undefined,
+       'a delayed logout response must not erase a replacement shift cookie from another tab');
+   }
+   assert.equal(calls.filter(x=>String(x.sql||'').includes('FROM merchant_team_terminal_sessions s')).length,0,
+     'ending a token must not depend on its continuing read permission');
+   assert.equal(calls.filter(x=>String(x.sql||'').includes("'terminal.ended'")).length,1);
+ }
+});
+test('logout never clears a cookie or writes to the database for missing or foreign CSRF',async()=>{
+ const {request,calls}=rig({sessionActive:()=>false});
+ for(const headers of [{},{'x-team-csrf-token':terminalCsrf(secret,'b'.repeat(48))}]){
+   const result=await request('POST','/api/orders/operator/logout',{headers});
+   assert.equal(result.status,403);assert.equal(result.data.code,'OPERATOR_CSRF_REQUIRED');
+   assert.equal(result.headers['Set-Cookie'],undefined);
+ }
+ assert.equal(calls.length,0);
+});
+test('passive session rejection never clears a potentially newer shift cookie',async()=>{
+ const {request}=rig({sessionActive:()=>false});
+ const result=await request('GET','/api/orders/operator/session');
+ assert.equal(result.status,401);assert.equal(result.data.code,'OPERATOR_SESSION_REQUIRED');
+ assert.equal(result.headers['Set-Cookie'],undefined);
+ assert.deepEqual(Object.keys(result.data).sort(),['code','error']);
+});
+test('pairing refuses an active old shift before consuming another pairing code',async()=>{
+ const {request,calls}=rig();
+ const result=await request('POST','/api/orders/operator/pair/start',{
+   body:{pair_code:'b'.repeat(48),operator_id:workerId,pin:'694273'}});
+ assert.equal(result.status,409);assert.equal(result.data.code,'OPERATOR_SESSION_ACTIVE');
+ assert.equal(result.headers['Set-Cookie'],undefined);
+ assert.equal(calls.filter(x=>String(x.sql||'').includes('merchant_team_terminal_pairs')).length,0);
+});
+test('reload after revocation permits fresh pairing and PIN to replace only the invalid cookie',async()=>{
+ const hashed=await hashOperatorPin('694273',{pepper:'pin-pepper-for-testing-must-be-long'});
+ const pair={id:'08b8c41d-a2bc-4b46-a4cc-9be4a45a5919',business_id:7,owner_account_id:31,
+   expires_at:new Date(current.getTime()+600_000),attempt_count:0,consumed_at:null,revoked_at:null};
+ const {request,calls}=rig({sessionActive:()=>false,queryOverride:async(text)=>{
+   if(text.includes('SELECT * FROM merchant_team_terminal_pairs'))return{rows:[pair],rowCount:1};
+   if(text.includes('FROM accounts a')&&text.includes('JOIN profiles'))return{rows:[{id:31}],rowCount:1};
+   if(text.includes('SELECT * FROM merchant_team_operators'))return{rows:[{id:workerId,
+     is_active:true,role:'order_operator',display_name:'Replacement operator',pin_salt:hashed.salt,pin_hash:hashed.hash}],rowCount:1};
+ }});
+ const result=await request('POST','/api/orders/operator/pair/start',{
+   body:{pair_code:'b'.repeat(48),operator_id:workerId,pin:'694273'}});
+ assert.equal(result.status,200);assert.equal(result.data.signed_in,true);
+ assert.equal(result.data.operator.id,workerId);
+ assert.match(result.headers['Set-Cookie'],/^__Host-abl_operator=[A-Za-z0-9_-]{48};/);
+ assert.ok(!result.headers['Set-Cookie'].startsWith(`${TERMINAL_COOKIE}=${token};`));
+ assert.equal(calls.filter(x=>String(x.sql||'').includes('INSERT INTO merchant_team_terminal_sessions')).length,1);
+});
+test('a logout response delivered after a new pairing cannot erase the replacement cookie',async()=>{
+ const hashed=await hashOperatorPin('694273',{pepper:'pin-pepper-for-testing-must-be-long'});
+ const pair={id:'08b8c41d-a2bc-4b46-a4cc-9be4a45a5919',business_id:7,owner_account_id:31,
+   expires_at:new Date(current.getTime()+600_000),attempt_count:0,consumed_at:null,revoked_at:null};
+ const {request}=rig({queryOverride:async text=>{
+   if(text.includes('SELECT * FROM merchant_team_terminal_pairs'))return{rows:[pair],rowCount:1};
+   if(text.includes('FROM accounts a')&&text.includes('JOIN profiles'))return{rows:[{id:31}],rowCount:1};
+   if(text.includes('SELECT * FROM merchant_team_operators'))return{rows:[{id:workerId,
+     is_active:true,role:'order_operator',display_name:'Next shift',pin_salt:hashed.salt,pin_hash:hashed.hash}],rowCount:1};
+ }});
+ let ready,release;
+ const ended=new Promise(resolve=>{ready=resolve}),delivery=new Promise(resolve=>{release=resolve});
+ const delayed=request('POST','/api/orders/operator/logout',{
+   headers:{'x-team-csrf-token':terminalCsrf(secret,token)}
+ }).then(async response=>{ready();await delivery;return response});
+ await ended; // Revocation committed, but this tab has not received its response.
+ const next=await request('POST','/api/orders/operator/pair/start',{
+   body:{pair_code:'b'.repeat(48),operator_id:workerId,pin:'694273'}});
+ release();
+ const late=await delayed;
+ assert.equal(next.status,200);assert.equal(late.status,200);
+ assert.match(next.headers['Set-Cookie'],/^__Host-abl_operator=[A-Za-z0-9_-]{48};/);
+ assert.equal(late.headers['Set-Cookie'],undefined,
+   'a response carries no browser cookie mutation once its old token has ended');
+ let browserCookie=next.headers['Set-Cookie'].split(';')[0];
+ if(late.headers['Set-Cookie'])browserCookie=late.headers['Set-Cookie'].split(';')[0];
+ assert.equal(browserCookie,next.headers['Set-Cookie'].split(';')[0]);
+});
+test('pairing cannot interpret an authorization-store outage as an expired shift',async()=>{
+ const {request,calls}=rig({queryOverride:async(text)=>{
+   if(text.includes('FROM merchant_team_terminal_sessions s'))throw new Error('Synthetic authorization store unavailable');
+ }});
+ const result=await request('POST','/api/orders/operator/pair/start',{
+   body:{pair_code:'b'.repeat(48),operator_id:workerId,pin:'694273'}});
+ assert.equal(result.status,503);assert.equal(result.headers['Set-Cookie'],undefined);
+ assert.equal(calls.length,1);
+ assert.doesNotMatch(JSON.stringify(result.data),/Synthetic authorization store/);
 });

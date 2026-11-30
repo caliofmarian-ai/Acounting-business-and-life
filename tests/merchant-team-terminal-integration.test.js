@@ -16,7 +16,7 @@ test('restricted staff routes contain no financial mutation or account impersona
  const routes=get('merchant-team-terminal-routes.js');
  for(const marker of ["'/api/orders/operator/session'","'/api/orders/operator/catalog'",
    "'/api/orders/operator/voice/turn'","'/api/orders/operator/voice/quote'",
-   "'/api/orders/team/terminal/pair'",'forbidOwnerSession','verifyTerminalCsrf'])assert.ok(routes.includes(marker),marker);
+   "'/api/orders/team/terminal/pair'",'assertStaffOnlyRequest','terminalRequestToken'])assert.ok(routes.includes(marker),marker);
  assert.doesNotMatch(routes,/app\.post\('\/api\/orders\/operator\/(?:payment|refund|create|admin)/);
  assert.doesNotMatch(routes,/\.headers\.authorization\s*=|accountAuthFetch\(/);
 });

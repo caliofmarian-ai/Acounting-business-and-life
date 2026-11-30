@@ -413,15 +413,20 @@ test('linked receipt sources receive transaction-held share locks on the final r
     sql.push({query,params});
     return{rowCount:1,rows:[{id:101}]};
   }};
-  const linked=[{kind:'inventory_purchase',id:101},{kind:'expense_transaction',id:202}];
+  const linked=[{kind:'inventory_purchase',id:101},{kind:'expense_transaction',id:202},
+    {kind:'purchase_order',id:303},{kind:'supplier_invoice',id:404}];
   await merchantPurchaseDocumentInternals.validatePurchaseLinks(db,14,linked);
-  assert.equal(sql.length,2);
+  assert.equal(sql.length,4);
   assert.ok(sql.every(x=>!x.query.includes('FOR SHARE')),'initial preflight must not hold locks');
   sql.length=0;
   await merchantPurchaseDocumentInternals.validatePurchaseLinks(db,14,linked,{lockRows:true});
   assert.ok(sql.every(x=>x.query.endsWith('FOR SHARE')),'commit-time association check must lock source rows');
   assert.match(sql[1].query,/type='business_expense' FOR SHARE/);
+  assert.match(sql[2].query,/FROM purchase_orders/);
+  assert.match(sql[3].query,/FROM purchase_invoice_evidence/);
   assert.deepEqual(sql[0].params,[101,14]);
+  assert.deepEqual(sql[2].params,[303,14]);
+  assert.deepEqual(sql[3].params,[404,14]);
 });
 
 test('uncertain purchase-receipt COMMIT preserves the original evidence; definite precommit failure cleans it',async()=>{
@@ -611,6 +616,36 @@ test('private Merchant purchase-document HTTP routes refuse stale conditional 30
   }
 });
 
+
+test('original private evidence is bound to the exact receipt creator and source before download',async()=>{
+  const {merchantPurchaseDocumentInternals}=await import('../merchant-purchase-documents.js');
+  const doc={id:23,created_by_account_id:9,private_evidence_object_id:555};
+  const calls=[];
+  const deniedPool={query:async(sql,params)=>{
+    calls.push({sql,params});
+    return{rowCount:0,rows:[]};
+  }};
+  await assert.rejects(
+    ()=>merchantPurchaseDocumentInternals.originalPurchaseDocumentEvidenceObjectId(deniedPool,doc),
+    error=>error?.status===404
+  );
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].params,[555,9,'23']);
+  assert.match(calls[0].sql,/owner_account_id=\$2/);
+  assert.match(calls[0].sql,/source_type='merchant_purchase_document'/);
+  assert.match(calls[0].sql,/source_id=\$3/);
+
+  const acceptedPool={query:async(sql,params)=>{
+    assert.equal(params[0],555);
+    assert.equal(params[1],9);
+    assert.equal(params[2],'23');
+    return{rowCount:1,rows:[{id:555}]};
+  }};
+  assert.equal(
+    await merchantPurchaseDocumentInternals.originalPurchaseDocumentEvidenceObjectId(acceptedPool,doc),
+    555
+  );
+});
 
 test('purchase-document metadata edits are strict, versioned and never accept file or financial links',async()=>{
   const {normalizeMerchantPurchaseDocumentMetadata}=await import('../merchant-purchase-documents.js');
@@ -901,10 +936,45 @@ test('supplementary evidence is removed when the post-upload Merchant grant or r
   assert.equal(deleted,1,'uncommitted private upload is cleaned after the grant check fails');
 });
 
-test('authenticated purchase-document wave covers supplementary evidence and exact private-object cleanup',()=>{
+test('authenticated purchase-document wave covers supplementary evidence and exact private-object cleanup',async()=>{
   const qa=read('qa-purchase-documents-856.js');
   assert.equal((qa.match(/const otherArchive=/g)||[]).length,1,'one B archive read is declared');
+  assert.equal((qa.match(/DELETE FROM purchase_invoice_evidence WHERE business_id=\$1/g)||[]).length,2,'both prior and final QA cleanup remove synthetic invoice rows');
+  assert.equal((qa.match(/DELETE FROM purchase_orders WHERE business_id=\$1/g)||[]).length,2,'both prior and final QA cleanup remove synthetic PO rows');
   execFileSync(process.execPath,['--check',new URL('../qa-purchase-documents-856.js',import.meta.url).pathname]);
+  const {__purchaseDocuments856TestFixtures}=await import('../qa-purchase-documents-856.js');
+  const eicarBytes=Buffer.from(__purchaseDocuments856TestFixtures.eicarPdf.slice(
+    __purchaseDocuments856TestFixtures.eicarPdf.indexOf(',')+1
+  ),'base64');
+  const eicarSignature=Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*','ascii');
+  const objectBody=number=>{
+    const marker=Buffer.from(number+' 0 obj\n','ascii');
+    const start=eicarBytes.indexOf(marker);
+    const end=eicarBytes.indexOf(Buffer.from('endobj','ascii'),start);
+    assert.ok(start>=0&&end>start,'PDF object '+number+' is present');
+    return eicarBytes.subarray(start,end);
+  };
+  const catalog=objectBody(3),page=objectBody(4),embedded=objectBody(5);
+  const names=objectBody(6),embeddedNames=objectBody(7);
+  assert.ok(catalog.includes(Buffer.from('/Names 6 0 R','ascii'))&&catalog.includes(Buffer.from('/Pages 2 0 R','ascii')),
+    'PDF catalog references the page tree and indirect Names dictionary');
+  assert.ok(page.includes(Buffer.from('/Parent 2 0 R','ascii')),
+    'PDF page references the actual Pages object');
+  assert.ok(names.includes(Buffer.from('/EmbeddedFiles 7 0 R','ascii'))&&
+    embeddedNames.includes(Buffer.from('/Names [(eicar.com) << /Type /Filespec','ascii'))&&
+    embeddedNames.includes(Buffer.from('/EF << /F 5 0 R >>','ascii')),
+    'PDF name tree contains a direct Filespec dictionary pointing to the attachment');
+  const embeddedStreamStart=embedded.indexOf(Buffer.from('stream\n','ascii'));
+  const embeddedStreamEnd=embedded.indexOf(Buffer.from('\nendstream','ascii'),embeddedStreamStart);
+  const eicarSignatureOffset=embedded.indexOf(eicarSignature);
+  assert.ok(embedded.includes(Buffer.from('/Type /EmbeddedFile','ascii'))&&
+    embedded.includes(Buffer.from('/Length 68','ascii'))&&
+    !embedded.includes(Buffer.from('/Params','ascii'))&&
+    !embedded.includes(Buffer.from('/Filter','ascii'))&&
+    embeddedStreamStart>=0&&embeddedStreamEnd>embeddedStreamStart&&
+    eicarSignatureOffset>embeddedStreamStart&&
+    eicarSignatureOffset+eicarSignature.length<=embeddedStreamEnd,
+    'PDF contains the exact EICAR bytes in the pypdf-compatible uncompressed EmbeddedFile stream');
   for(const fragment of [
     "const supportingPath='/api/procurement/purchase-documents/'+fileId+'/evidence';",
     "const supportingInput={business_id:a,client_request_key:supportingKey,file_name:supportingFileName,data_url:png};",
@@ -917,6 +987,30 @@ test('authenticated purchase-document wave covers supplementary evidence and exa
     "exact(restoredDetail.json?.supplementary_evidence?.length,1",
     "DELETE FROM merchant_purchase_document_evidence WHERE id=$1",
     "merchant_purchase_document_attachment_pending",
-    "supplementary_evidence_cleanup:true"
+    "supplementary_evidence_cleanup:true",
+    "exact(jpegUpload.status,201",
+    "exact(pdfUpload.status,201",
+    "exact(mismatch.status,400",
+    "exact(unsupported.status,400",
+    "exact(oversized.status,413",
+    "exact(infected.status,422",
+    "exact(wrongProfileArchive.status,403",
+    "exact(wrongProfileWrite.status,403",
+    "scan_status,'quarantined'",
+    "malware_quarantine_cleanup:true",
+    "PRIVATE_EVIDENCE_RETENTION_HOLD",
+    "PRIVATE_EVIDENCE_DELETE_NOT_ALLOWED",
+    "retention_hold_respected:true",
+    "bound_purchase_evidence_preserved:true",
+    "exact(foreignOriginal.status,201",
+    "exact(foreignPointerDownload.status,404",
+    "exact(restoredPointer.rowCount,1",
+    "original_evidence_exact_binding:true",
+    "const makePurchaseOrder=async(businessId,suffix)=>",
+    "const makeInvoice=async(poId,businessId,suffix)=>",
+    "exact(invoiceDocument.status,201",
+    "exact(foreignOrderDenied.status,404",
+    "exact(foreignInvoiceDenied.status,404",
+    "supplier_invoice_purchase_order_links:true"
   ])assert.ok(qa.includes(fragment),'authenticated receipt acceptance is missing '+fragment);
 });
