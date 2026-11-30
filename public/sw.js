@@ -1,3 +1,5 @@
+importScripts('/notifications-push-handlers.js');
+
 const CACHE='business-life-runtime-v16';
 const PRECACHE=['/offline.html','/manifest.webmanifest','/icon.svg'];
 

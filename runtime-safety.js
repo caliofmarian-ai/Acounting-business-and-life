@@ -42,3 +42,8 @@ export function validateRuntimeSafety(env={}){
 }
 
 export function enforceRuntimeSafety(env=process.env){return validateRuntimeSafety(env)}
+
+export function pwaInstallAllowed(env=process.env){
+  const service=String(env.RAILWAY_SERVICE_NAME||'').trim();
+  return env.PWA_INSTALL_ALLOWED==='1'||!service||service==='accounting-business-life';
+}

@@ -1,4 +1,5 @@
 import express from 'express';
+import {pwaInstallAllowed} from './runtime-safety.js';
 import pg from 'pg';
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -48,6 +49,7 @@ export function isNotificationsOwnedPath(path=''){
     ||pathname==='/notifications.css'
     ||pathname==='/notifications-ui.js'
     ||pathname==='/notifications-sw.js'
+    ||pathname==='/notifications-push-handlers.js'
     ||pathname==='/manifest.webmanifest'
     ||pathname==='/api/notifications'
     ||pathname.startsWith('/api/notifications/');
@@ -467,7 +469,13 @@ app.get('/health',async(req,res)=>{const r=await notificationsFetch('/health',{h
 app.get('/notifications.css',(_q,res)=>res.type('text/css').send(readFileSync(join(__dirname,'public','notifications.css'),'utf8')));
 app.get('/notifications-ui.js',(_q,res)=>res.type('application/javascript').send(readFileSync(join(__dirname,'public','notifications-ui.js'),'utf8')));
 app.get('/order-sales-documents-ui.js',(_q,res)=>res.type('application/javascript').send(readFileSync(join(__dirname,'public','order-sales-documents-ui.js'),'utf8')));
-app.get('/notifications-sw.js',(_q,res)=>res.type('application/javascript').set('Service-Worker-Allowed','/').send(readFileSync(join(__dirname,'public','notifications-sw.js'),'utf8')));
+app.get('/notifications-push-handlers.js',(_req,res)=>res.type('application/javascript')
+  .sendFile(join(__dirname,'public','notifications-sw.js')));
+// Older app versions still register this URL. Keep their existing root
+// registration and push subscription functional during a worker update.
+app.get('/notifications-sw.js',(_req,res)=>res.type('application/javascript')
+  .set({'Service-Worker-Allowed':'/','Cache-Control':'no-cache'})
+  .sendFile(join(__dirname,'public',pwaInstallAllowed()?'sw.js':'notifications-sw.js')));
 app.get('/manifest.webmanifest',(_q,res)=>res.type('application/manifest+json').send(readFileSync(join(__dirname,'public','manifest.webmanifest'),'utf8')));
 async function root(req,res){const r=await notificationsFetch(req.path,{headers:req.headers});res.status(r.status).type('html').send(await r.text())}
 app.get('/',root);app.get('/index.html',root);
@@ -567,7 +575,7 @@ app.get('/api/notifications/audio-url',async(req,res,next)=>{try{
 app.put('/api/notifications/preferences',body,async(req,res,next)=>{try{const me=await identity(req),category=clean(req.body?.category,40),role=clean(req.body?.profile_role,40);if(!CATEGORIES.includes(category))return res.status(400).json({error:'Unknown notification category'});if(category==='security'&&req.body?.in_app_enabled===false)return res.status(409).json({error:'Security notifications must remain available in-app'});const inApp=category==='security'?true:req.body?.in_app_enabled!==false,email=Boolean(req.body?.email_enabled),push=req.body?.push_enabled!==false;const{rows}=await pool.query(`INSERT INTO notification_preferences(account_id,profile_role,category,in_app_enabled,email_enabled,push_enabled) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(account_id,profile_role,category) DO UPDATE SET in_app_enabled=EXCLUDED.in_app_enabled,email_enabled=EXCLUDED.email_enabled,push_enabled=EXCLUDED.push_enabled,updated_at=NOW() RETURNING *`,[me.account.id,role,category,inApp,email,push]);res.json(rows[0])}catch(e){next(e)}});
 app.put('/api/notifications/locale',body,async(req,res,next)=>{try{const me=await identity(req),locale=normalizeNotificationLocale(req.body?.locale);await pool.query(`UPDATE accounts SET preferred_locale=$1,updated_at=NOW() WHERE id=$2`,[locale,me.account.id]);res.json({ok:true,preferred_locale:locale})}catch(e){next(e)}});
 
-app.get('/api/notifications/push/config',async(_req,res)=>res.json({enabled:Boolean(process.env.WEB_PUSH_VAPID_PUBLIC_KEY&&process.env.WEB_PUSH_VAPID_PRIVATE_KEY),public_key:process.env.WEB_PUSH_VAPID_PUBLIC_KEY||''}));
+app.get('/api/notifications/push/config',async(_req,res)=>res.json({enabled:Boolean(process.env.WEB_PUSH_VAPID_PUBLIC_KEY&&process.env.WEB_PUSH_VAPID_PRIVATE_KEY),public_key:process.env.WEB_PUSH_VAPID_PUBLIC_KEY||'',worker_script:pwaInstallAllowed()?'/sw.js':'/notifications-sw.js'}));
 app.post('/api/notifications/push/subscribe',body,async(req,res,next)=>{try{const me=await identity(req),endpoint=clean(req.body?.endpoint,2000),p256dh=clean(req.body?.keys?.p256dh,1000),auth=clean(req.body?.keys?.auth,1000);if(!endpoint||!p256dh||!auth)return res.status(400).json({error:'Valid push subscription required'});await pool.query(`INSERT INTO push_subscriptions(account_id,endpoint,p256dh,auth,user_agent,last_seen_at,revoked_at) VALUES($1,$2,$3,$4,$5,NOW(),NULL) ON CONFLICT(endpoint) DO UPDATE SET account_id=EXCLUDED.account_id,p256dh=EXCLUDED.p256dh,auth=EXCLUDED.auth,user_agent=EXCLUDED.user_agent,last_seen_at=NOW(),revoked_at=NULL`,[me.account.id,endpoint,p256dh,auth,clean(req.headers['user-agent'],400)]);res.json({ok:true})}catch(e){next(e)}});
 app.delete('/api/notifications/push/subscriptions',async(req,res,next)=>{try{const me=await identity(req);await pool.query(`UPDATE push_subscriptions SET revoked_at=NOW() WHERE account_id=$1 AND revoked_at IS NULL`,[me.account.id]);res.json({ok:true})}catch(e){next(e)}});
 

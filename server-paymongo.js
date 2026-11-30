@@ -1,4 +1,5 @@
 import express from 'express';
+import {pwaInstallAllowed} from './runtime-safety.js';
 import pg from 'pg';
 import {
   ensurePayMongoSchema,payMongoRuntimeConfig,createPayMongoCheckout,
@@ -109,9 +110,8 @@ app.post('/api/payments/webhooks/paymongo',express.raw({type:'application/json',
 app.use(body);
 
 const railwayServiceName=clean(process.env.RAILWAY_SERVICE_NAME||'',120);
-const pwaInstallAllowed=process.env.PWA_INSTALL_ALLOWED==='1'||!railwayServiceName||railwayServiceName==='accounting-business-life';
 function allowPwaAsset(_req,res,next){
-  if(!pwaInstallAllowed)return res.status(404).type('text/plain').send('PWA installation is disabled on preview services.');
+  if(!pwaInstallAllowed())return res.status(404).type('text/plain').send('PWA installation is disabled on preview services.');
   next();
 }
 app.get('/manifest.webmanifest',allowPwaAsset);
