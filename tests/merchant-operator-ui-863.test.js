@@ -312,3 +312,77 @@ test('saved order acknowledgement changes language and is cleared before page ha
   h.node('language').value = 'en-PH';await h.fire('language', 'change');
   assert.equal(h.node('status').textContent, '', 'A locale change cannot restore the previous private acknowledgement');
 });
+
+async function staffTurn(h, transcript, response) {
+  h.node('aiConsent').checked = true;
+  h.node('transcript').value = transcript;
+  if (response) h.enqueue('/voice/turn', req => ({
+    operator_id: session().operator.id, needs_clarification: false,
+    draft: clone(req.body.previous_draft), ...response(req.body.previous_draft)
+  }));
+  await h.fire('prepare');
+}
+
+const unclear = () => ({ needs_clarification: true, reason: 'QUANTITY_UNCLEAR', question: 'How many portions?' });
+
+test('an unresolved correction revokes the old quote until a successful item change or explicit keep', async () => {
+  const h = harness();await h.ready();await h.quote();
+  await staffTurn(h, 'Change those portions', unclear);
+  assert.equal(h.node('quote').disabled, true);
+  assert.equal(h.visible('reviewPanel'), false);
+  assert.equal(h.visible('clarificationPanel'), true);
+  assert.equal(h.node('clarificationQuestion').textContent, 'How many portions?');
+  await staffTurn(h, '   ');
+  await staffTurn(h, 'Read it back', () => ({}));
+  await staffTurn(h, 'Unrelated conversation', draft => ({
+    draft: { ...draft, subtotal_centavos: 24000, lines: draft.lines.map(l => ({ ...l, unit_price_centavos: 12000 })) }
+  }));
+  await h.fire('quote');await h.confirm();
+  assert.equal(h.node('quote').disabled, true);
+  assert.equal(h.calls('/voice/turn').length, 3);
+  assert.equal(h.calls('/voice/quote').length, 0);assert.equal(h.calls('/quote').length, 1);
+  assert.equal(h.calls('/approval').length, 1);assert.equal(h.calls('/confirm').length, 0);
+  h.node('language').value = 'fil-PH';await h.fire('language', 'change');
+  assert.match(h.node('keepItems').textContent, /nakalistang item/i);
+  await staffTurn(h, 'Gawing tatlo', draft => ({ draft: { ...draft, lines: draft.lines.map(l => ({ ...l, quantity: 3 })) } }));
+  assert.equal(h.visible('clarificationPanel'), false);assert.equal(h.node('quote').disabled, false);
+  await h.fire('quote');assert.equal(h.calls('/voice/quote')[0].body.draft.lines[0].quantity, 3);
+  await staffTurn(h, 'Change it again', unclear);
+  await h.fire('keepItems');
+  assert.equal(h.visible('clarificationPanel'), false);assert.equal(h.node('quote').disabled, false);
+  assert.equal(h.visible('reviewPanel'), false);assert.equal(h.calls('/voice/quote').length, 1);
+});
+
+test('manual draft changes, discard and ending the shift resolve or clear clarification deliberately', async () => {
+  const h = harness();await h.ready();await h.draft();
+  await staffTurn(h, 'Change the quantity', unclear);
+  h.node('manualQuantity').value = '0';await h.fire('manualItem', 'submit');
+  assert.equal(h.node('quote').disabled, true);
+  h.node('manualQuantity').value = '1';await h.fire('manualItem', 'submit');
+  assert.equal(h.visible('clarificationPanel'), false);assert.match(h.node('draft').innerHTML, /3 ×/);
+  await staffTurn(h, 'Change it again', unclear);
+  await h.fire('discard');assert.equal(h.visible('clarificationPanel'), false);assert.equal(h.node('quote').disabled, true);
+  await h.draft();await staffTurn(h, 'Change these', unclear);
+  await h.fire('endShift');assert.equal(h.node('clarificationQuestion').textContent, '');
+  h.setSession(session(true));await h.emit('window', 'focus');await h.ready();await h.draft();
+  assert.equal(h.visible('clarificationPanel'), false);assert.equal(h.node('quote').disabled, false);
+});
+
+test('customer edits and repeated clarification are resolved against the relevant part of the order', async () => {
+  const h = harness();await h.ready();await h.draft();
+  await staffTurn(h, 'Which portions?', unclear);
+  await staffTurn(h, 'For Ana', draft => ({ draft: { ...draft, customer_name: 'Ana' } }));
+  assert.equal(h.node('quote').disabled, true, 'A name change cannot resolve an item question');
+  await staffTurn(h, 'For whom?', () => ({needs_clarification: true, reason: 'CUSTOMER_UNCLEAR', question: 'What customer name should I use?'}));
+  assert.match(h.node('clarificationQuestion').textContent, /customer name/);
+  const rename = async name => {
+    h.node('customerName').value = name;await h.fire('customerName', 'input');await h.fire('customerName', 'change');
+  };
+  await rename('Ana');assert.equal(h.node('quote').disabled, true);
+  await rename('Marian');assert.equal(h.node('quote').disabled, false);
+  assert.equal(h.visible('clarificationPanel'), false);
+  await staffTurn(h, 'Change those', unclear);
+  await staffTurn(h, 'Clear order', draft => ({ draft: { ...draft, customer_name: '', lines: [] } }));
+  assert.equal(h.visible('clarificationPanel'), false);assert.equal(h.node('quote').disabled, true);
+  assert.equal(h.calls('/confirm').length, 0);
+});
