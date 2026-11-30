@@ -8,6 +8,7 @@ import {PURCHASE_INTENT_881_WAVE,runPurchaseIntent881Acceptance} from './qa-purc
 import {RECEIPT_VARIANCE_860_WAVE,runReceiptVariance860Acceptance} from './qa-receipt-variance-860.js';
 import {RECEIPT_INTELLIGENCE_860_WAVE,runReceiptIntelligence860Acceptance} from './qa-receipt-intelligence-860.js';
 import {CUSTOMER_MONEY_GROSS_REFUND_900_WAVE,runCustomerMoneyGrossRefund900Acceptance} from './qa-customer-money-gross-refund-900.js';
+import {NOTIFICATION_LOCALE_25_WAVE,runNotificationLocale25Acceptance} from './qa-notification-locale-25.js';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { performance } from 'node:perf_hooks';
@@ -101,6 +102,7 @@ ACCEPTANCE_WAVES.add(PURCHASE_INTENT_881_WAVE);
 ACCEPTANCE_WAVES.add(RECEIPT_VARIANCE_860_WAVE);
 ACCEPTANCE_WAVES.add(RECEIPT_INTELLIGENCE_860_WAVE);
 ACCEPTANCE_WAVES.add(CUSTOMER_MONEY_GROSS_REFUND_900_WAVE);
+ACCEPTANCE_WAVES.add(NOTIFICATION_LOCALE_25_WAVE);
 
 const clean=(value,max=300)=>String(value??'').trim().slice(0,max);
 const QA_REVISION=clean(process.env.RAILWAY_GIT_COMMIT_SHA||process.env.GITHUB_SHA||'local',40).slice(0,12)||'local';
@@ -6449,6 +6451,9 @@ export async function runQaAcceptanceIfRequested({pool,port,env=process.env}){
        ?await runCustomerMoneyGrossRefund900Acceptance({pool,base,secret:config.secret,env,
          aliases:{customer:CUSTOMER_ALIAS,merchant:MERCHANT_ALIAS},
          helpers:{requestJson,expectStatus,qaAccountSession,ensureActiveRole}})
+       :config.wave===NOTIFICATION_LOCALE_25_WAVE
+       ?await runNotificationLocale25Acceptance({pool,base,secret:config.secret,env,
+         aliases:{customer:CUSTOMER_ALIAS},helpers:{qaAccountSession,requestJson}})
        :config.wave===PURCHASE_INTENT_881_WAVE
        ?await runPurchaseIntent881Acceptance({pool,base,secret:config.secret,
          aliases:{merchant:MERCHANT_ALIAS,customer:CUSTOMER_ALIAS},
@@ -6666,3 +6671,4 @@ export {RECEIPT_VARIANCE_860_WAVE};
 export {RECEIPT_INTELLIGENCE_860_WAVE};
 export {CUSTOMER_SALES_DOCUMENTS_857_WAVE};
 export {CUSTOMER_MONEY_GROSS_REFUND_900_WAVE};
+export {NOTIFICATION_LOCALE_25_WAVE};
