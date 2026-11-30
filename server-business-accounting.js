@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyAdminAssertion } from './admin-authorization.js';
 import { businessFinanceOverview } from './business-finance-view-core.js';
+import {saleHistory} from './product-sale-history.js';
 import { loadMerchantToday } from './merchant-today-core.js';
 import { deriveStockPurchase,weightedAverageUnitCost,computeRecipeBatch,normalizedProductKind,toBaseQuantity } from './merchant-catalog-core.js';
 import { recordPoReceiptLot,commercialOutstandingForPo } from './server-supplier-commercial-v3.js';
@@ -1654,7 +1655,7 @@ app.post('/api/product-sales',jsonBody,async(req,res,next)=>{
     }finally{client.release()}
   }catch(e){next(e)}
 });
-app.get('/api/product-sales',async(req,res,next)=>{try{const{business}=await accountingContext(req);const{rows}=await pool.query(`SELECT ps.*,t.created_at transaction_created_at FROM product_sales ps JOIN transactions t ON t.id=ps.transaction_id WHERE ps.business_id=$1 ORDER BY ps.occurred_at DESC,ps.id DESC LIMIT 250`,[business.id]);res.json(rows)}catch(e){next(e)}});
+app.get('/api/product-sales',async(req,res,next)=>{try{const{business}=await accountingContext(req);const rows=await saleHistory(pool,business.id);res.json(rows)}catch(e){next(e)}});
 app.get('/api/product-profitability',async(req,res,next)=>{try{
   const{business}=await accountingContext(req),days=Number(req.query.days)===30?30:7;
   const [totals,products,orderRows]=await Promise.all([

@@ -1,4 +1,5 @@
 import express from 'express';
+import {registerPhoneCheck} from './phone-check/routes.js';
 import {pwaInstallAllowed} from './runtime-safety.js';
 import pg from 'pg';
 import {
@@ -67,6 +68,7 @@ registerPublicAccountAccessRoutes(app,{pool:accountAccessPool,json:express.json}
 // services continue to receive the existing internal bearer contract without
 // exposing the signed session token to browser JavaScript.
 app.use(sessionSecurityMiddleware);
+registerPhoneCheck(app,{pool,identity,json:express.json});
 registerStaffAccountAccessRoutes(app,{pool:accountAccessPool,json:express.json,identity,requireAdminPermission});
 
 async function identity(req){const r=await authHardeningFetch('/api/me',{headers:{Authorization:authHeader(req)}});const b=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error(b.error||'Unauthorized'),{status:r.status});return b}
