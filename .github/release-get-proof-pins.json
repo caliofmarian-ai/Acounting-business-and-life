@@ -1,0 +1,12 @@
+{
+  "targets": [
+    {
+      "target": "production",
+      "revision": "90b4c1fcec8aade0abc37f7e20e23ccde8636433"
+    },
+    {
+      "target": "preview",
+      "revision": "239282046839f26111d950f2b351eb23cbbe3d61"
+    }
+  ]
+}
