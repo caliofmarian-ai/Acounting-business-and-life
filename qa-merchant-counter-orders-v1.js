@@ -17,11 +17,23 @@ export async function runMerchantCounterOrdersV1Acceptance({pool,base,secret,ali
     expectStatus(result,expected,'Merchant counter '+label);
     return result.json;
   };
-  const counter=async(bid,items,expected=201)=>call('/api/orders/merchant/create',{
-    method:'POST',body:{business_id:bid,items,customer_name:'QA COUNTER TEST — NOT A REAL SALE',
-      fulfilment_method:'pickup',payment_method:'cash',counter_presence:true,
-      note:'Controlled private counter acceptance '+marker}
-  },expected,'order creation');
+  const counterBody=(bid,items)=>({business_id:bid,items,customer_name:'QA COUNTER TEST — NOT A REAL SALE',
+    fulfilment_method:'pickup',payment_method:'cash',counter_presence:true,
+    note:'Controlled private counter acceptance '+marker});
+  const counter=async(bid,items,expected=201,key=crypto.randomUUID())=>{
+    const result=await call('/api/orders/merchant/create-intent',{
+      method:'POST',headers:{'Idempotency-Key':key},body:counterBody(bid,items)
+    },expected,'order instruction');
+    const proof=result.counter_intent;
+    requireEvidence(proof?.protocol==='owner-counter-intent-v1'&&proof.key===key&&
+      Number(proof.business_id)===Number(bid)&&Number(proof.actor_account_id)===Number(merchant.accountId)&&
+      /^[a-f0-9]{64}$/.test(proof.request_hash||''),'counter result lost its immutable instruction binding.');
+    if(expected===409)requireEvidence(result.code==='COUNTER_INTENT_REJECTED'&&proof.status==='rejected'&&
+      proof.order_id===null&&proof.rejection_code==='COUNTER_ORDER_NOT_CREATED','counter rejection is not durable.');
+    else requireEvidence(proof.status==='committed'&&Number(proof.order_id)===Number(result.id)&&
+      Number(result.business_id)===Number(bid)&&proof.replayed===(expected===200),'counter commit acknowledgement is invalid.');
+    return result;
+  };
   const inventoryEvidence=async(ids)=>{
     const result=await pool.query(`SELECT id,quantity FROM inventory WHERE business_id=$1 AND id=ANY($2::bigint[])`,[businessId,ids]);
     return new Map(result.rows.map(row=>[Number(row.id),Number(row.quantity)]));
@@ -31,6 +43,12 @@ export async function runMerchantCounterOrdersV1Acceptance({pool,base,secret,ali
     sessions.push(admin.token);
     merchant=await qaAccountSession({pool,base,secret,email:aliases.merchant,role:'merchant',label:'Counter Orders Merchant QA'});
     sessions.push(merchant.token);
+    const merchantIdentity=await call('/api/me');
+    const adminIdentity=await call('/api/me',{token:admin.token});
+    requireEvidence(merchantIdentity.account?.account_mode==='company_test'&&
+      Number(merchantIdentity.account?.id)===Number(merchant.accountId)&&
+      adminIdentity.account?.account_mode==='company_test'&&Number(adminIdentity.account?.id)===Number(admin.accountId),
+      'counter acceptance requires dedicated company_test identities.');
     const territoryId=await ensureQaTerritory({pool,base,adminToken:admin.token});
     await ensureMerchantApproved({pool,base,merchant,adminToken:admin.token,territoryId});
     const workspaces=await call('/api/accounting/workspaces');
@@ -102,8 +120,21 @@ export async function runMerchantCounterOrdersV1Acceptance({pool,base,secret,ali
     const items=[{source_kind:'marketplace_product',product_id:Number(food.id),quantity:2},
       {source_kind:'marketplace_product',product_id:Number(retail.id),quantity:1},
       {source_kind:'product',product_id:Number(legacy.id),quantity:1}];
-    const order=await counter(businessId,items);
+    const legacyResult=await call('/api/orders/merchant/create',{method:'POST',body:counterBody(businessId,items)},426,'old protocol denial');
+    requireEvidence(legacyResult.code==='COUNTER_INTENT_PROTOCOL_REQUIRED','old counter protocol was accepted.');
+    const noKey=await call('/api/orders/merchant/create-intent',{method:'POST',body:counterBody(businessId,items)},400,'missing key denial');
+    requireEvidence(noKey.code==='COUNTER_INTENT_KEY_REQUIRED','unkeyed counter instruction was accepted.');
+    const intentKey=crypto.randomUUID();
+    const order=await counter(businessId,items,201,intentKey);
     const orderId=Number(order.id);createdOrders.push(orderId);
+    const replay=await counter(businessId,items,200,intentKey);
+    requireEvidence(Number(replay.id)===orderId,'counter retry created a different order.');
+    const changed=await call('/api/orders/merchant/create-intent',{method:'POST',headers:{'Idempotency-Key':intentKey},
+      body:counterBody(businessId,[{...items[0],quantity:3},...items.slice(1)])},409,'changed instruction denial');
+    requireEvidence(changed.code==='COUNTER_INTENT_KEY_REUSED'&&!changed.counter_intent,'changed instruction was acknowledged as the original.');
+    const wrongBusiness=await call('/api/orders/merchant/create-intent',{method:'POST',headers:{'Idempotency-Key':intentKey},
+      body:counterBody(otherBusinessId,items)},409,'changed business denial');
+    requireEvidence(wrongBusiness.code==='COUNTER_INTENT_KEY_REUSED'&&!wrongBusiness.counter_intent,'same key crossed a business boundary.');
     requireEvidence(orderId>0&&order.order_status==='accepted','counter order must be accepted without recording a payment.');
     requireEvidence(close(order.total,30)&&close(order.paid_amount,0)&&close(order.outstanding_amount,30),
       'counter total or unpaid-money semantics changed.');
@@ -146,6 +177,9 @@ export async function runMerchantCounterOrdersV1Acceptance({pool,base,secret,ali
     const restored=await inventoryEvidence(stockIds);
     requireEvidence(stockIds.every(id=>close(restored.get(id),10)),'counter cancellation failed to restore all stock.');
     await call(`/api/orders/merchant/${orderId}/cancel`,{method:'POST',body:{reason:'Idempotency negative'}},409,'repeat cancellation denial');
+    const cancelledReplay=await counter(businessId,items,200,intentKey);
+    requireEvidence(Number(cancelledReplay.id)===orderId&&cancelledReplay.order_status==='cancelled',
+      'replaying a cancelled instruction created or reopened an order.');
     const restoredAgain=await inventoryEvidence(stockIds);
     requireEvidence(stockIds.every(id=>close(restoredAgain.get(id),10)),'repeat cancellation restored stock twice.');
 
@@ -172,7 +206,8 @@ export async function runMerchantCounterOrdersV1Acceptance({pool,base,secret,ali
       canonical_id_not_guessed:true,immutable_price_snapshot:true,reserved_without_consumption:true,
       exact_stock_consumption:true,repeat_start_no_double_consumption:true,cancellation_restores_stock:true,
       archive_and_short_stock_denied:true,rejected_orders_rolled_back:true,no_payment_recorded:true,public_storefront_unchanged:true,
-      shared_receivable_asset_served:true,accepted_receivable:30,cancelled_snapshot_outstanding:30,
+      owner_counter_intent_replay:true,immutable_instruction_and_business:true,legacy_protocol_denied:true,
+      cancelled_intent_replay:true,shared_receivable_asset_served:true,accepted_receivable:30,cancelled_snapshot_outstanding:30,
       cancelled_display_receivable:0,money_ledger_unchanged:true};
   }finally{
     // Retain cancelled orders and private fixture rows as reproducible evidence.
