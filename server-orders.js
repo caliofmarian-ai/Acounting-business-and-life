@@ -18,6 +18,9 @@ import {ensureMerchantTeamOrderAttributionSchema} from './merchant-team-order-at
 import {ensureMerchantTeamOrderConfirmationSchema,installMerchantTeamOrderConfirmation} from './merchant-team-order-confirm.js';
 import {applyVoiceOrderTurn,voiceDraftForQuote} from './merchant-voice-order-core.js';
 import {interpretVoiceOrderText} from './merchant-voice-order-provider.js';
+import {ensureVoiceCreditSchema,fundingQuote} from './merchant-voice-credit.js';
+import {payMongoRuntimeConfig,payMongoWebhookBootstrapStatus,payMongoLivePilotEvidence} from './paymongo-adapter.js';
+import {payMongoCheckoutPolicy} from './pilot-payment-readiness.js';
 import {ensureOwnedVoiceSchema} from './merchant-owned-voice.js';
 import {installLiveOrderRoutes,liveOrderCreationOptions} from './merchant-live-order-call.js';
 import {assertVoiceQuoteMatchesSnapshots,authoritativeVoiceOrderQuote} from './merchant-voice-order-quote.js';
@@ -268,6 +271,7 @@ async function initDb() {
   await ensureOrderStockReservationSchema(pool);
   await ensureMerchantCounterOrderIntentSchema(pool);
   await ensureOwnedVoiceSchema(pool);
+  await ensureVoiceCreditSchema(pool);
   if(process.env.ORDER_VOICE_UI_ENABLED==='1'||(process.env.MERCHANT_TEAM_TERMINAL_ENABLED==='1'&&process.env.ORDER_VOICE_AI_ENABLED==='1'))await ensureVoiceOrderUsageSchema(pool);
   if(process.env.ORDER_VOICE_CREATE_ENABLED==='1')await ensureVoiceOrderSubmissionSchema(pool);
   if(process.env.MERCHANT_TEAM_ENABLED==='1')await ensureMerchantTeamSchema(pool);
@@ -403,6 +407,13 @@ app.get('/api/orders/products',async(req,res,next)=>{try{const businessId=Number
 const merchantVoiceSigningSecret=crypto.createHmac('sha256',process.env.ORDER_VOICE_SIGNING_SECRET||process.env.TOKEN_SECRET||crypto.randomBytes(32))
   .update('merchant-voice-orders-863').digest();
 installLiveOrderRoutes(app,{db:pool,requireMerchant,body,secret:merchantVoiceSigningSecret,
+  currentOffer:async()=>{
+    if(!process.env.VOICE_CREDIT_PHP_PER_USD)return null;
+    const cfg=payMongoRuntimeConfig(),productionSurface=process.env.RAILWAY_SERVICE_NAME==='accounting-business-life';
+    const evidence=productionSurface?await payMongoLivePilotEvidence(pool):{};
+    const policy=payMongoCheckoutPolicy(cfg,payMongoWebhookBootstrapStatus(),{productionSurface,evidence});
+    return fundingQuote(process.env,{mode:cfg.mode,checkoutEnabled:policy.checkout_enabled});
+  },
   catalogForBusiness:businessId=>merchantCounterCatalog(pool,{businessId}),
   snapshotsForBusiness:({businessId,items})=>merchantCounterSnapshots(pool,{businessId,items})
 });

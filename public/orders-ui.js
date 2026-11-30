@@ -315,6 +315,10 @@ function liveVoicePanel(){
   return `<section data-live-counter hidden class="orderCreateGrid"><h3>Live voice order</h3>
     <label>Voice agent<select data-provider><option value="platform">Business &amp; Life agent</option><option value="elevenlabs">Use my own agent · ElevenLabs</option></select></label>
     <p data-billing></p>
+    <div data-credit-summary hidden class="orderCreateGrid"><p data-balance></p><p data-cost></p>
+      <form data-topup hidden class="orderCreateGrid"><label>Voice credit top-up (PHP)<input name="pesos" inputmode="decimal" type="number" min="1" max="100000" step="0.01" value="100" required></label>
+        <p data-exchange></p><button class="counterChoiceButton" type="submit">Continue to PayMongo</button></form>
+    </div>
     <div data-connection hidden class="orderCreateGrid">
       <p data-connection-name></p>
       <details data-setup><summary>Agent setup</summary>

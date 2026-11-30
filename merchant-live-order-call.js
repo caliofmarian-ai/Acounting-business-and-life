@@ -1,6 +1,7 @@
 import {ownedVoiceStore} from './merchant-owned-voice.js';
 import {bridgeOwnedVoice} from './merchant-owned-voice-bridge.js';
-import {randomBytes} from 'node:crypto';
+import {creditSummary,creditBalance,responseHold,reserveResponse,createTopup,usageCost,walletMode} from './merchant-voice-credit.js';
+import {randomBytes,randomUUID} from 'node:crypto';
 import WebSocket, {WebSocketServer} from 'ws';
 import {applyVoiceOrderTurn, voiceDraftForQuote, voiceOrderVariantLabel, voiceOrderLineKey} from './merchant-voice-order-core.js';
 import {VOICE_ORDER_TURN_SCHEMA} from './merchant-voice-order-provider.js';
@@ -43,12 +44,11 @@ function proposedTurn(tool,eligible){
   return {operations};
 }
 
-// A pilot is explicitly scoped to one business and reserves one short call across replicas/restarts.
-export function livePilot(env, businessId) {
-  const pilot = env.ORDER_LIVE_CALL_PILOT;
-  if (!env.OPENAI_API_KEY?.trim() || !/^[a-zA-Z0-9_-]{1,60}$/.test(pilot || '') ||
-      !Number.isSafeInteger(businessId) || businessId < 1 ||
-      String(businessId) !== env.ORDER_LIVE_CALL_BUSINESS_ID) return null;
+// The one-shot grant is reserved for an explicitly funded isolated Preview exercise.
+export function livePilot(env) {
+  const pilot=env.ORDER_LIVE_CALL_PILOT;
+  if(env.APP_ENV!=='qa'||env.RAILWAY_SERVICE_NAME!=='accounting-preview'||env.ORDER_LIVE_CALL_QA_ENABLED!=='1'||
+    !env.OPENAI_API_KEY?.trim()||!/^[a-zA-Z0-9_-]{1,60}$/.test(pilot||''))return null;
   return pilot;
 }
 
@@ -77,7 +77,7 @@ export async function reserveLivePilot(db, pilot) {
   };
 }
 
-export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusiness, snapshotsForBusiness, secret, body, env = process.env, owned=ownedVoiceStore(db,env)}) {
+export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusiness, snapshotsForBusiness, secret, body, env = process.env, owned=ownedVoiceStore(db,env),currentOffer=async()=>null}) {
   async function context(req, id) {
     if (!Number.isSafeInteger(id) || id < 1) throw fail(400, 'Choose a Merchant business.');
     const {me, business} = await requireMerchant(req, id);
@@ -99,12 +99,27 @@ export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusi
       res.json({connection});
     }catch(e){res.status(e.status||503).json({error:e.forMerchant?e.message:'Agent connection unavailable.'});}
   });
+  app.post(path+'/credit',body,async(req,res)=>{
+    res.set('Cache-Control','private, no-store');
+    try{
+      const ctx=await context(req,Number(req.body?.business_id));
+      const intent=await createTopup(db,{...ctx,amountCentavos:req.body.amount_centavos,key:req.body.request_key,
+        expectedFx:req.body.fx_micros,offer:await currentOffer()});
+      res.json({intent});
+    }catch(e){res.status(e.status||503).json({error:e.voiceCredit?e.message:'Voice credit top-up unavailable.'});}
+  });
   app.get(path, async (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     try {
       const id = Number(req.query.business_id);
       const ctx=await context(req,id);
-      res.json({eligible:true,enabled:Boolean(livePilot(env,id)),owned_available:owned.available,connection:owned.available?await owned.summary(ctx):null});
+      const [credit,offer,connection]=await Promise.all([
+        creditSummary(db,id,walletMode(env)).catch(()=>null),currentOffer().catch(()=>null),
+        owned.available?owned.summary(ctx).catch(()=>undefined):null
+      ]);
+      const grant=Boolean(livePilot(env));
+      res.json({eligible:true,enabled:grant||Boolean(walletMode(env)==='live'&&credit&&env.OPENAI_API_KEY?.trim()&&credit.balance_usd>=credit.minimum_usd),
+        preview_grant:grant,credit,offer:credit?offer:null,owned_available:owned.available&&connection!==undefined,connection:connection||null});
     } catch (e) { res.status(e.status || 503).json({error: 'Live call unavailable.'}); }
   });
   app.post(path, body, async (req, res) => {
@@ -120,10 +135,12 @@ export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusi
       async function validateSource(){
         if(external){
           if(!owned.available || !connectionId || (await owned.summary(ctx))?.connection_id!==connectionId)throw fail(409,'Reconnect your own agent.');
-        }else if(!pilot||livePilot(env,id)!==pilot)throw fail(403,'Platform calling is unavailable.');
+        }else if((!pilot&&walletMode(env)!=='live') || !env.OPENAI_API_KEY?.trim() || (pilot&&livePilot(env)!==pilot))throw fail(503,'Platform calling is unavailable.');
       }
       await validateSource();
       if (req.body.consent !== true) throw fail(400, 'Microphone consent is required.');
+      if(!external&&!pilot&&(await creditBalance(db,id,walletMode(env))).available<BigInt(responseHold))throw fail(402,'Add credit before calling.');
+      const callId=randomUUID();
       const catalog = await catalogForBusiness(id);
       const names = catalog.filter(p => p.active !== false && p.available === true).map(p => ({
         name: p.name, variants: (p.variants || []).map(voiceOrderVariantLabel),
@@ -136,7 +153,7 @@ export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusi
       timer.unref();
       tickets.set(ticket, {
         ctx, catalog:names, provider, preview:env.APP_ENV==='qa',
-        ...(external ? {callUrl:()=>owned.callUrl(ctx,connectionId)} : {key:env.OPENAI_API_KEY.trim(),take:()=>reserveLivePilot(db,pilot)}),
+        ...(external ? {callUrl:()=>owned.callUrl(ctx,connectionId)} : {key:env.OPENAI_API_KEY.trim(),...(pilot?{take:()=>reserveLivePilot(db,pilot)}:{reserve:()=>reserveResponse(db,id,callId,walletMode(env))})}),
         validate: async () => {
           const fresh = await context(req, id);
           if (fresh.sessionId !== ctx.sessionId || fresh.accountId !== ctx.accountId) throw fail(403, 'Shift changed.');
@@ -156,7 +173,7 @@ export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusi
       });
       res.json({ticket});
     } catch (e) {
-      res.status([400,401,403,409,429].includes(e.status) ? e.status : 503).json({error: 'The live call could not start. You can still enter the order.'});
+      res.status([400,401,402,403,409,429].includes(e.status) ? e.status : 503).json({error: 'The live call could not start. You can still enter the order.'});
     }
   });
 }
@@ -186,8 +203,8 @@ export function attachLiveOrderSocket(server) {
             const providerSocket=new WebSocket(url,{origin:origin.origin,handshakeTimeout:8000,maxPayload:1024*1024});
             bridgeOwnedVoice(client,providerSocket,auth);return;
           }
-          const releaseRejectedCredential = await auth.take();
-          if (client.readyState !== WebSocket.OPEN) { await releaseRejectedCredential(); return; }
+          const releaseRejectedCredential = await auth.take?.();
+          if (client.readyState !== WebSocket.OPEN) { await releaseRejectedCredential?.(); return; }
           const upstream = new WebSocket('wss://api.openai.com/v1/realtime?model=gpt-realtime-mini', {
             headers: {Authorization: 'Bearer ' + auth.key}, handshakeTimeout: 8000, maxPayload: 1024 * 1024
           });
@@ -207,7 +224,7 @@ export function bridgeLiveOrder(client, upstream, auth) {
   let ended = false, ready = false, responses = 0, bytes = 0, draft = null, busy = false;
   let pending = null, operatorSpeaking = false, turnNumber = 0;
   let activeResponse = null, interrupted = false, currentAudioItem = null;
-  let eligibleTools = [];
+  let eligibleTools = [],settle=null;
   const seen = new Set();
   upstream.on('unexpected-response', (_req, response) => {
     const status = Number(response.statusCode);
@@ -228,18 +245,32 @@ export function bridgeLiveOrder(client, upstream, auth) {
     timers.forEach(clearTimeout);
     json(client, {type:'ended', message});
     if (upstream.readyState === WebSocket.CONNECTING) upstream.terminate();
-    else upstream.close();
+    else if(settle && upstream.readyState===WebSocket.OPEN){
+      json(upstream,{type:'response.cancel'});
+      const grace=setTimeout(()=>upstream.close(),4000);grace.unref();
+    }else upstream.close();
     client.close();
   }
   timers.push(setTimeout(() => end('Call ended. Review the latest draft.'), callMs));
   timers.push(setInterval(() => auth.validate().catch(() => end('Merchant session changed.')), 12_000));
-  function respond() {
+  async function respond() {
     if (ended || busy || activeResponse || operatorSpeaking || !pending) return;
     if (responses >= maxResponses) { end('Call limit reached. Review the draft.'); return; }
     const readback = pending === 'readback';
     pending = null;
     busy = true;
     interrupted = false;
+    if(auth.reserve){
+      const turn=turnNumber;
+      try{
+        const reservation=await auth.reserve();
+        if(ended || operatorSpeaking || turn!==turnNumber || upstream.readyState!==WebSocket.OPEN){
+          await reservation({nanos:0,counts:{}});busy=false;
+          if(!ended)void respond();return;
+        }
+        settle=reservation;
+      }catch{end('Voice credit unavailable. Review the current draft.');return;}
+    }
     responses++;
     eligibleTools = readback ? [] : draft?.lines.length ? [setQuantity,editOrder] : [startOrder];
     json(upstream,{type:'response.create',response: readback
@@ -272,8 +303,14 @@ export function bridgeLiveOrder(client, upstream, auth) {
   });
   upstream.on('message', async raw => {
     try {
-      if (ended) return;
-      const e = JSON.parse(raw);
+      const e=JSON.parse(raw);
+      if(ended){
+        if(settle && e.type==='response.done' && (!activeResponse || activeResponse===e.response?.id)){
+          const finish=settle;settle=null;
+          try{await finish(usageCost(e.response?.usage));}finally{upstream.close();}
+        }
+        return;
+      }
       if (e.type === 'session.updated' && !ready) {ready = true; json(client,{type:'ready'});}
       if (e.type === 'error') {
         const code = String(e.error?.code || '');
@@ -308,6 +345,13 @@ export function bridgeLiveOrder(client, upstream, auth) {
       if (e.type !== 'response.done' || e.response.id !== activeResponse) return;
       activeResponse=null;
       const completedTurn = turnNumber;
+      if(settle){
+        const finish=settle;settle=null;
+        const cost=usageCost(e.response.usage);
+        await finish(cost);
+        if(!cost){end('Usage is awaiting confirmation. Review your order.');return;}
+        if(ended)return;
+      }
       if (auth.preview && e.response.usage) {
         const usage=e.response.usage;
         const counts=[usage.input_token_details?.text_tokens,usage.input_token_details?.audio_tokens,
