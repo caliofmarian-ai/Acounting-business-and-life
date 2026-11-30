@@ -29,8 +29,16 @@ export function livePilot(env, businessId) {
 
 export async function reserveLivePilot(db, pilot) {
   await db.query('CREATE TABLE IF NOT EXISTS merchant_live_order_pilots (pilot TEXT PRIMARY KEY, started_at TIMESTAMPTZ NOT NULL DEFAULT now())');
-  const result = await db.query('INSERT INTO merchant_live_order_pilots(pilot) VALUES($1) ON CONFLICT DO NOTHING RETURNING pilot', [pilot]);
+  const result = await db.query('INSERT INTO merchant_live_order_pilots(pilot) VALUES($1) ON CONFLICT DO NOTHING RETURNING started_at::text AS started', [pilot]);
   if (result.rowCount !== 1) throw fail(429, 'This voice pilot has already been used.');
+  // A rejected credential cannot fund a call. Only this reservation can release its own row.
+  const started = result.rows[0].started;
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    await db.query('DELETE FROM merchant_live_order_pilots WHERE pilot=$1 AND started_at=$2::timestamptz', [pilot,started]);
+  };
 }
 
 export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusiness, snapshotsForBusiness, secret, body, env = process.env}) {
@@ -68,7 +76,7 @@ export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusi
       const timer = setTimeout(() => tickets.delete(ticket), 15_000);
       timer.unref();
       tickets.set(ticket, {
-        ctx, catalog: names, key: env.OPENAI_API_KEY, take: () => reserveLivePilot(db, pilot),
+        ctx, catalog: names, key: env.OPENAI_API_KEY.trim(), take: () => reserveLivePilot(db, pilot),
         validate: async () => {
           const fresh = await context(req, id);
           if (fresh.sessionId !== ctx.sessionId || fresh.accountId !== ctx.accountId || livePilot(env, id) !== pilot) throw fail(403, 'Shift changed.');
@@ -110,12 +118,12 @@ export function attachLiveOrderSocket(server) {
         tickets.delete(ticket);
         try {
           await auth.validate();
-          await auth.take();
-          if (client.readyState !== WebSocket.OPEN) return;
+          const releaseRejectedCredential = await auth.take();
+          if (client.readyState !== WebSocket.OPEN) { await releaseRejectedCredential(); return; }
           const upstream = new WebSocket('wss://api.openai.com/v1/realtime?model=gpt-realtime-mini', {
             headers: {Authorization: 'Bearer ' + auth.key}, handshakeTimeout: 8000, maxPayload: 1024 * 1024
           });
-          bridgeLiveOrder(client, upstream, auth);
+          bridgeLiveOrder(client, upstream, {...auth,releaseRejectedCredential});
         } catch { json(client,{type:'error',message:'Call unavailable or pilot limit reached.'}); client.close(); }
       });
     });
@@ -132,10 +140,16 @@ export function bridgeLiveOrder(client, upstream, auth) {
   upstream.on('unexpected-response', (_req, response) => {
     const status = Number(response.statusCode);
     response.resume();
+    if(status===401)void rejectedCredential();
     console.warn('LIVE_ORDER_PROVIDER_HANDSHAKE', Number.isInteger(status) ? status : 0);
-    end('The voice provider could not open this call.');
+    end(status===401?'The voice provider rejected the configured key. Contact the account owner.':'The voice provider could not open this call.');
   });
   const timers = [];
+  async function rejectedCredential() {
+    if (ready || bytes || responses) return;
+    try { await auth.releaseRejectedCredential?.(); }
+    catch { console.warn('LIVE_ORDER_PILOT_RELEASE_UNCONFIRMED'); }
+  }
   function end(message) {
     if (ended) return;
     ended = true;
@@ -188,6 +202,10 @@ export function bridgeLiveOrder(client, upstream, auth) {
       if (e.type === 'error') {
         const code = String(e.error?.code || '');
         if (/^[a-z0-9_]{1,60}$/.test(code)) console.warn('LIVE_ORDER_PROVIDER_ERROR',code);
+        if(code==='invalid_api_key' && !ready){
+          await rejectedCredential();
+          end('The voice provider rejected the configured key. Contact the account owner.');return;
+        }
         end('Voice service interrupted. Review the draft.');return;}
       if (e.type === 'input_audio_buffer.speech_started') {
         interrupted = Boolean(activeResponse); waiting = false;

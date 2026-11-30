@@ -21,7 +21,7 @@ test('only the configured merchant and funded pilot can open a call, reservation
   assert.equal(livePilot(config,2),'qa-one');
   for(const id of [1,0,NaN,'2'])assert.equal(livePilot(config,id),null);
   assert.equal(livePilot({...config,OPENAI_API_KEY:''},2),null);
-  const calls=new Set(),db={async query(sql,params){if(!params)return{};assert.match(sql,/ON CONFLICT DO NOTHING/);const spent=calls.has(params[0]);calls.add(params[0]);return{rowCount:spent?0:1};}};
+  const calls=new Set(),db={async query(sql,params){if(!params)return{};assert.match(sql,/ON CONFLICT DO NOTHING/);const spent=calls.has(params[0]);calls.add(params[0]);return{rowCount:spent?0:1,rows:spent?[]:[{started:'test'}]};}};
   const attempts=await Promise.allSettled([reserveLivePilot(db,'qa-one'),reserveLivePilot(db,'qa-one')]);
   assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
 });
@@ -57,4 +57,16 @@ test('oversized microphone frame and stale merchant stop upstream; session contr
 test('a reviewed quote always maps to the same submission reference',()=>{
   const ref=liveOrderRequestKey('example');assert.match(ref,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(ref,liveOrderRequestKey('example'));assert.notEqual(ref,liveOrderRequestKey('changed'));
+});
+
+test('an upstream credential rejection before any media releases only the failed reservation',async()=>{
+  for(const sessionReady of [false,true]){
+    let releases=0;
+    const client=new Socket(),up=new Socket();
+    bridgeLiveOrder(client,up,{catalog:[],releaseRejectedCredential:async()=>{releases++}});
+    up.emit('open'); if(sessionReady)up.event({type:'session.updated'});
+    up.event({type:'error',error:{code:'invalid_api_key'}});
+    await tick();
+    assert.equal(releases,sessionReady?0:1);assert.equal(client.readyState,3);
+  }
 });
