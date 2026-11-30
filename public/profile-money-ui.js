@@ -1,3 +1,5 @@
+import {orderReceivableAmount} from './orders-receivable-view.js';
+
 let pmWorkspace=null,pmRole='',pmData=null,pmReversalEntryId=null;
 const pmtok=()=>window.ABLSession?.authenticated()?'cookie-session':'';
 const pmh=v=>String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
@@ -165,7 +167,18 @@ function renderCustomer(){
     +(Number(s.pending_payments||0)>0||Number(s.pending_refunds||0)>0?'<section class="moneyCard"><h2>In progress</h2><div class="moneyMetrics">'+metric('Pending payment',s.pending_payments)+metric('Pending refund',s.pending_refunds)+'</div></section>':'')
     +customerOrders()+customerPayments()+customerSimpleBanking()+customerStatementSection()+customerOptionalTracking();
 }
-function customerOrders(){const rows=pmData.recent_orders||[];return '<section class="moneyCard"><h2>Recent purchases</h2><p>Order value and outstanding amount are kept separate from confirmed payments.</p>'+(rows.length?'<div class="moneyList">'+rows.map(o=>'<div class="moneyRow"><div><strong>'+pmh(o.order_number||('Order '+o.id))+' • '+pmh(o.business_name||'Merchant')+'</strong><small>'+new Date(o.created_at).toLocaleDateString()+' • '+pmh(pmnice(o.payment_method))+'</small>'+status(o.payment_status)+'</div><div class="moneyRowAmount"><strong>'+pmmoney(o.total)+'</strong><small>'+pmmoney(o.outstanding_amount)+' due</small></div></div>').join('')+'</div>':'<div class="moneyEmpty">No purchases yet.</div>')+'</section>'}
+function customerOrders(){
+  const rows=pmData.recent_orders||[];
+  const purchases=rows.map(order=>{
+    const cancelled=order.order_status==='cancelled'?status('cancelled'):'';
+    return '<div class="moneyRow"><div><strong>'+pmh(order.order_number||('Order '+order.id))+' • '+pmh(order.business_name||'Merchant')+'</strong>'
+      +'<small>'+new Date(order.created_at).toLocaleDateString()+' • '+pmh(pmnice(order.payment_method))+'</small>'
+      +cancelled+status(order.payment_status)+'</div><div class="moneyRowAmount"><strong>'+pmmoney(order.total)+'</strong>'
+      +'<small>'+pmmoney(orderReceivableAmount(order))+' due</small></div></div>';
+  });
+  return '<section class="moneyCard"><h2>Recent purchases</h2><p>Each purchase shows its original value and the amount still due. Cancelled orders have no amount due.</p>'
+    +(purchases.length?'<div class="moneyList">'+purchases.join('')+'</div>':'<div class="moneyEmpty">No purchases yet.</div>')+'</section>';
+}
 function customerPayments(){const rows=pmData.recent_payments||[];return '<section class="moneyCard"><h2>Payment activity</h2>'+(rows.length?'<div class="moneyList">'+rows.map(p=>'<div class="moneyRow"><div><strong>'+pmh(pmnice(p.logical_method))+'</strong><small>'+pmh(p.provider_code||'No provider')+' • '+new Date(p.created_at).toLocaleDateString()+'</small>'+status(p.status)+'</div><div class="moneyRowAmount"><strong>'+pmmoney(p.amount)+'</strong></div></div>').join('')+'</div>':'<div class="moneyEmpty">No payment intents recorded yet.</div>')+'</section>'}
 function settlementBlock(title,data,note){const tracked=Boolean(data?.tracked),review=Number(data?.manual_review||0);return '<section class="moneyCard"><h2>'+pmh(title)+'</h2><div class="moneyNotice '+(tracked?'ok':'')+'"><strong>'+(tracked?'Settlement tracking is active':'Settlement amount is not configured yet')+'</strong><br>'+pmh(note||'')+'</div>'+(tracked?'<div class="moneyMetrics">'+metric('Paid',data.paid)+metric('Eligible',data.eligible)+metric('Pending',data.pending)+metric('Processing',data.processing)+(review>0?metric('Under review',review,'Not eligible for payout while refund allocation is unresolved'):'')+'</div>':'')+'</section>'}
 function courierTrackedGross(e={}){return ['pending','eligible','held','processing','paid','failed'].reduce((sum,key)=>sum+Number(e[key]||0),0)}
