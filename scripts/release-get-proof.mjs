@@ -16,6 +16,8 @@ export const ASSETS = Object.freeze([
   ['public/merchant-operator-ui.js', '/merchant-operator-ui.js'],
   ['public/merchant-operator.css', '/merchant-operator.css'],
   ['public/merchant-team-ui.js', '/merchant-team-ui.js'],
+  ['public/marketplace-ui.js', '/marketplace-ui.js'],
+  ['public/marketplace.css', '/marketplace.css'],
   ['public/orders-ui.js', '/orders-ui.js'],
   ['public/orders.css', '/orders.css'],
   ['public/orders-receivable-view.js', '/orders-receivable-view.js'],
