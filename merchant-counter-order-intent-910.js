@@ -199,7 +199,8 @@ async function resolveIntent(db,context,instruction,createCanonicalOrder){
     }catch(error){
       // Only known canonical validation/business-rule errors are definitive.
       // SQL errors, authorization/expiry and COMMIT failures remain uncertain.
-      if(error?.code||![400,404,409,422].includes(Number(error?.status)))throw error;
+      const staleLiveQuote=Boolean(instruction.live_order_quote)&&error?.code==='VOICE_QUOTE_STALE'&&Number(error.status)===409;
+      if((error?.code&&!staleLiveQuote)||![400,404,409,422].includes(Number(error?.status)))throw error;
       await client.query('ROLLBACK TO SAVEPOINT owner_counter_creation');
       liveSession(context,await clock(client));
       const rejected=await client.query([

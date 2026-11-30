@@ -3,7 +3,7 @@ import WebSocket, {WebSocketServer} from 'ws';
 import {applyVoiceOrderTurn, voiceDraftForQuote, voiceOrderVariantLabel, voiceOrderLineKey} from './merchant-voice-order-core.js';
 import {VOICE_ORDER_TURN_SCHEMA} from './merchant-voice-order-provider.js';
 import {safeSessionId} from './merchant-voice-order-routes.js';
-import {authoritativeVoiceOrderQuote} from './merchant-voice-order-quote.js';
+import {authoritativeVoiceOrderQuote,verifyVoiceOrderSignedQuote} from './merchant-voice-order-quote.js';
 
 import {liveOrderRequestKey} from './merchant-counter-order-intent-910.js';
 
@@ -25,6 +25,17 @@ export function livePilot(env, businessId) {
       !Number.isSafeInteger(businessId) || businessId < 1 ||
       String(businessId) !== env.ORDER_LIVE_CALL_BUSINESS_ID) return null;
   return pilot;
+}
+
+export function liveOrderCreationOptions(options,review,secret) {
+  if(!review)return {...options,merchantCounter:true};
+  const {serialized,accountId,token}=review;
+  const sessionId=safeSessionId({ablSessionToken:token},accountId,options.businessId,secret);
+  const {quote}=verifyVoiceOrderSignedQuote({signedQuote:JSON.parse(serialized),accountId,businessId:options.businessId,sessionId,secret});
+  if(options.customerName!==quote.customer_name||options.paymentMethod!=='cash'||options.fulfilmentMethod!=='pickup'||
+     options.customerAccountId||!options.counterPresence||options.note||options.customerContact||options.deliveryAddress)
+    throw fail(409,'The reviewed voice order changed.');
+  return {...options,merchantCounter:true,reviewedQuote:quote,expectedCurrencyCode:'PHP'};
 }
 
 export async function reserveLivePilot(db, pilot) {

@@ -18,9 +18,8 @@ import {ensureMerchantTeamOrderAttributionSchema} from './merchant-team-order-at
 import {ensureMerchantTeamOrderConfirmationSchema,installMerchantTeamOrderConfirmation} from './merchant-team-order-confirm.js';
 import {applyVoiceOrderTurn,voiceDraftForQuote} from './merchant-voice-order-core.js';
 import {interpretVoiceOrderText} from './merchant-voice-order-provider.js';
-import {installLiveOrderRoutes} from './merchant-live-order-call.js';
-import {safeSessionId} from './merchant-voice-order-routes.js';
-import {assertVoiceQuoteMatchesSnapshots,verifyVoiceOrderSignedQuote,authoritativeVoiceOrderQuote} from './merchant-voice-order-quote.js';
+import {installLiveOrderRoutes,liveOrderCreationOptions} from './merchant-live-order-call.js';
+import {assertVoiceQuoteMatchesSnapshots,authoritativeVoiceOrderQuote} from './merchant-voice-order-quote.js';
 import {ensureMerchantTeamSchema} from './merchant-team-operators.js';
 import {ensureVoiceOrderSubmissionSchema} from './merchant-voice-order-idempotency.js';
 import {ensureMerchantCounterOrderIntentSchema,createMerchantCounterOrderIntentHandler,rejectLegacyCounterOrderCreate} from './merchant-counter-order-intent-910.js';
@@ -511,17 +510,7 @@ app.get('/api/orders/track/:token',async(req,res,next)=>{try{const r=await pool.
 app.get('/api/orders/merchant/list',async(req,res,next)=>{try{const{business}=await requireMerchant(req,Number(req.query.business_id||1));const{rows}=await pool.query(`SELECT o.*,a.display_name customer_account_name FROM orders o LEFT JOIN accounts a ON a.id=o.customer_account_id WHERE o.business_id=$1 ORDER BY CASE o.order_status WHEN 'awaiting_customer_presence' THEN 1 WHEN 'awaiting_payment' THEN 2 WHEN 'accepted' THEN 3 WHEN 'preparing' THEN 4 WHEN 'ready' THEN 5 ELSE 9 END,o.created_at DESC LIMIT 200`,[business.id]);res.json(rows)}catch(e){next(e)}});
 app.post('/api/orders/merchant/create',body,rejectLegacyCounterOrderCreate);
 app.post('/api/orders/merchant/create-intent',body,createMerchantCounterOrderIntentHandler({
-  db:pool,requireMerchant,createCanonicalOrder:(options,review)=>{
-    if(!review)return createOrder({...options,merchantCounter:true});
-    const {serialized,accountId,token}=review;
-    const sessionId=safeSessionId({ablSessionToken:token},accountId,options.businessId,merchantVoiceSigningSecret);
-    const {quote}=verifyVoiceOrderSignedQuote({signedQuote:JSON.parse(serialized),accountId,businessId:options.businessId,
-      sessionId,secret:merchantVoiceSigningSecret});
-    if(options.customerName!==quote.customer_name||options.paymentMethod!=='cash'||options.fulfilmentMethod!=='pickup'||
-       options.customerAccountId||!options.counterPresence||options.note||options.customerContact||options.deliveryAddress)
-      throw Object.assign(new Error('The reviewed voice order changed.'),{status:409});
-    return createOrder({...options,merchantCounter:true,reviewedQuote:quote,expectedCurrencyCode:'PHP'});
-  },
+  db:pool,requireMerchant,createCanonicalOrder:(options,review)=>createOrder(liveOrderCreationOptions(options,review,merchantVoiceSigningSecret)),
   orderDetail,tokenSecret:process.env.TOKEN_SECRET||'',
   checkCreateVelocity:({accountId,businessId})=>enforceHighRiskVelocity(pool,{
     actorAccountId:accountId,actionCode:'order_create',subjectType:'business',subjectId:businessId
