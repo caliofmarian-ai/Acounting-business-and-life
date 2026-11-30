@@ -84,3 +84,37 @@ test('zero-balance copy preserves Paid and Refunded evidence without labelling a
   assert.equal(context.orderBalanceCopy({order_status:'completed',payment_status:'paid',outstanding_amount:0}),'<small>Paid</small>');
   assert.equal(context.orderBalanceCopy({order_status:'completed',payment_status:'refunded',outstanding_amount:0}),'<small>Refunded</small>');
 });
+
+test('My Money shows the original value, payment state and current amount due on each purchase',async()=>{
+  const workspace={};
+  const elements={profileMoneyWorkspace:workspace,shell:{},moneyBack:{}};
+  const document={
+    readyState:'loading',addEventListener(){},querySelectorAll:()=>[],
+    getElementById:id=>elements[id]??null
+  };
+  const window={ABLSession:{authenticated:()=>true},BusinessLifeShell:{openFeatureWorkspace:()=>true}};
+  const cases=[
+    ['cancelled','unpaid','140.00','140.00','₱0.00'],
+    ['accepted','partial','120.00','45.00','₱45.00'],
+    ['completed','unpaid','75.00','17.25','₱17.25'],
+    ['completed','paid','80.00','0.00','₱0.00'],
+    ['cancelled','refunded','20.00','15.00','₱0.00']
+  ];
+  let recentOrders;
+  const fetch=async path=>{
+    assert.equal(path,'/api/profile-money/customer');
+    return {ok:true,json:async()=>({recent_orders:recentOrders})};
+  };
+  const source=readFileSync(new URL('../public/profile-money-ui.js',import.meta.url),'utf8');
+  const context=vm.createContext({document,window,fetch,orderReceivableAmount});
+  vm.runInContext(source.replace(/^import .*\n/,''),context);
+  for(const [order_status,payment_status,total,outstanding_amount,expectedDue] of cases){
+    recentOrders=[Object.freeze({order_status,payment_status,total,outstanding_amount})];
+    await window.BusinessLifeProfileMoney.openCustomerMoney();
+    const card=workspace.innerHTML.split('<h2>Recent purchases</h2>')[1].split('</section>')[0];
+    assert.ok(card.includes('<strong>₱'+total+'</strong>'));
+    assert.ok(card.includes('<small>'+expectedDue+' due</small>'));
+    assert.ok(card.includes('moneyStatus '+payment_status));
+    assert.equal(card.includes('>Cancelled</span>'),order_status==='cancelled');
+  }
+});
