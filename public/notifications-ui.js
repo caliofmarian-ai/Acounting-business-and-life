@@ -5,6 +5,113 @@ async function api(path,options={}){const headers={'Content-Type':'application/j
 let notificationPanel={rows:[],prefs:null},pollTimer=null,currentNotificationAudio=null;
 let foregroundVoiceReady=false,foregroundVoiceToken='',lastForegroundEventId=null,foregroundSoundEnabled=true,audioUserInteracted=false;
 
+// Locale writes belong to one browser session. The readable CSRF value is an
+// in-memory identity boundary only; never log it or persist it as application data.
+let notificationSession=null,notificationViewEpoch=0,notificationReadEpoch=0,notificationNavigationKey=null;
+const notificationSessionKey=()=>token()?String(window.ABLSession?.csrfToken?.()||''):'';
+function notificationNavigation(){const state=window.BusinessLifeProfileState||{};return JSON.stringify([state.accountId||null,state.surface||'',state.activeRole||'',state.navigationEpoch??null])}
+function reconcileNotificationNavigation(){
+  reconcileNotificationSession();
+  const current=notificationNavigation();
+  if(notificationNavigationKey!==null&&current!==notificationNavigationKey)closeNotifications();
+  notificationNavigationKey=current;
+}
+function reconcileNotificationSession(){
+  const key=notificationSessionKey();
+  if(!notificationSession||notificationSession.key!==key){
+    const previous=notificationSession;
+    notificationSession={key,intent:0,tail:null,latestTask:null,desired:null,error:''};
+    ++notificationViewEpoch;++notificationReadEpoch;
+    notificationPanel={rows:[],prefs:null};
+    if(previous){
+      document.getElementById('notificationBackdrop')?.classList.add('hidden');
+      document.getElementById('notificationBody')?.replaceChildren();
+      document.body.style.overflow='';
+    }
+  }
+  return notificationSession;
+}
+function notificationViewContext(){return{session:reconcileNotificationSession(),view:notificationViewEpoch}}
+function sameNotificationSession(session){return reconcileNotificationSession()===session&&Boolean(session.key)}
+function sameNotificationView(context){return sameNotificationSession(context.session)&&context.view===notificationViewEpoch}
+function startNotificationView(){reconcileNotificationSession();notificationNavigationKey=notificationNavigation();++notificationViewEpoch;++notificationReadEpoch}
+async function waitForNotificationLocale(context){
+  let waited=null;
+  while(sameNotificationView(context)&&context.session.latestTask&&context.session.latestTask!==waited){
+    waited=context.session.latestTask;
+    await waited;
+  }
+  return sameNotificationView(context);
+}
+function currentNotificationRead(context,read,intent){
+  return sameNotificationView(context)&&read===notificationReadEpoch&&intent===context.session.intent;
+}
+function renderNotificationLocaleState(){
+  const state=reconcileNotificationSession(),select=document.getElementById('notificationLocale');
+  if(!select)return;
+  const locale=state.desired||notificationPanel.prefs?.preferred_locale||'en-PH';
+  select.value=locale;
+  const label=document.getElementById('notificationLocaleLabel');
+  if(label)label.textContent=locale==='fil-PH'?'Filipino / Tagalog':'English';
+  const message=document.getElementById('notificationLocaleStatus');
+  if(message)message.textContent=state.error||(state.desired?'Saving language…':'');
+  const retry=document.getElementById('notificationLocaleRetry');
+  if(retry)retry.hidden=!(state.error&&state.desired);
+  select.setAttribute('aria-busy',state.desired&&!state.error?'true':'false');
+}
+function bindNotificationLocaleControls(){
+  const context=notificationViewContext();
+  document.getElementById('notificationLocale').onchange=e=>sameNotificationView(context)?saveNotificationLocale(e.target.value):Promise.resolve(false);
+  document.getElementById('notificationLocaleRetry').onclick=()=>sameNotificationView(context)?saveNotificationLocale(context.session.desired):Promise.resolve(false);
+  renderNotificationLocaleState();
+}
+function saveNotificationLocale(locale){
+  if(!['en-PH','fil-PH'].includes(locale))return Promise.resolve(false);
+  const context=notificationViewContext(),state=context.session;
+  if(!state.key)return Promise.resolve(false);
+  const intent=++state.intent;
+  state.desired=locale;state.error='';++notificationReadEpoch;
+  renderNotificationLocaleState();
+  const dispatch=()=>{
+    if(!sameNotificationSession(state))return null;
+    return api('/api/notifications/locale',{method:'PUT',body:JSON.stringify({locale})});
+  };
+  // A failed earlier write must not discard a later explicit choice. Do not
+  // skip a choice equal to the old snapshot: an earlier write may still change it.
+  // This orders this client's completed requests, not other devices or a server
+  // operation whose completion is unknown after a lost network connection.
+  const request=state.tail?state.tail.then(dispatch,dispatch):dispatch();
+  state.tail=Promise.resolve(request);
+  const write=state.tail;
+  write.finally(()=>{if(state.tail===write)state.tail=null}).catch(()=>{});
+  const task=(async()=>{
+    try{
+      const saved=await write;
+      if(!sameNotificationSession(state)||intent!==state.intent)return false;
+      if(saved?.ok!==true||saved.preferred_locale!==locale)throw new Error('Locale acknowledgement mismatch');
+      const refreshed=await api('/api/notifications/preferences');
+      if(!sameNotificationSession(state)||intent!==state.intent)return false;
+      if(refreshed?.preferred_locale!==locale)throw new Error('Locale readback mismatch');
+      notificationPanel.prefs=refreshed;state.desired=null;state.error='';
+      if(sameNotificationView(context)){
+        renderSettings(refreshed);
+        document.getElementById('notificationBody')?.removeAttribute('aria-busy');
+        toast('Notification language updated.');
+      }
+      return true;
+    }catch{
+      if(sameNotificationSession(state)&&intent===state.intent){
+        state.error='Language change was not confirmed. Your selection is kept; try again.';
+        if(sameNotificationView(context))renderNotificationLocaleState();
+      }
+      return false;
+    }
+  })();
+  state.latestTask=task;
+  task.finally(()=>{if(state.latestTask===task)state.latestTask=null}).catch(()=>{});
+  return task;
+}
+
 function toast(msg){let n=document.getElementById('notificationToast');if(!n){n=document.createElement('div');n.id='notificationToast';n.className='notificationToast';document.body.appendChild(n)}n.textContent=msg;n.classList.add('show');setTimeout(()=>n.classList.remove('show'),2600)}
 function ensureNotificationUi(){
   if(!document.getElementById('notificationBackdrop')){const wrap=document.createElement('div');wrap.id='notificationBackdrop';wrap.className='notificationBackdrop hidden';wrap.innerHTML=`<section class="notificationSheet" role="dialog" aria-modal="true"><header><div class="notificationBrand"><small>CALIOF</small><h2>Notifications</h2><span>Business & Life</span></div><button class="notificationClose" type="button">×</button></header><div id="notificationBody"></div></section>`;document.body.appendChild(wrap);wrap.querySelector('.notificationClose').onclick=closeNotifications;wrap.addEventListener('click',e=>{if(e.target===wrap)closeNotifications()})}
@@ -24,13 +131,19 @@ function addBell(){
   b.onclick=openNotifications;
 }
 async function refreshUnread(){if(!token())return;try{addBell();const x=await api('/api/notifications/unread-count?threaded=all');const badge=document.getElementById('notificationBadge');if(!badge)return;badge.textContent=String(x.unread||0);badge.classList.toggle('hidden',!x.unread)}catch{}}
-function closeNotifications(){document.getElementById('notificationBackdrop')?.classList.add('hidden');document.body.style.overflow=''}
-async function openNotifications(){ensureNotificationUi();document.getElementById('notificationBackdrop').classList.remove('hidden');document.body.style.overflow='hidden';await renderNotificationCenter()}
+function closeNotifications(){++notificationViewEpoch;++notificationReadEpoch;document.getElementById('notificationBackdrop')?.classList.add('hidden');document.body.style.overflow=''}
+async function openNotifications(){startNotificationView();ensureNotificationUi();document.getElementById('notificationBackdrop').classList.remove('hidden');document.body.style.overflow='hidden';await renderNotificationCenter()}
 async function renderNotificationSettingsOnly(){
+  const context=notificationViewContext();
+  if(!await waitForNotificationLocale(context))return;
+  const read=++notificationReadEpoch,intent=context.session.intent;
   const body=document.getElementById('notificationBody');
-  body.innerHTML='<div class="notificationLoading">Loading settings…</div>';
+  if(!body)return;
+  if(!body.children.length)body.innerHTML='<div class="notificationLoading">Loading settings…</div>';
+  body.setAttribute('aria-busy','true');
   try{
     const prefs=await api('/api/notifications/preferences');
+    if(!currentNotificationRead(context,read,intent))return;
     notificationPanel={rows:Array.isArray(notificationPanel?.rows)?notificationPanel.rows:[],prefs};
     body.innerHTML=`
       <div class="notificationTabs"><button data-ntab="inbox">Inbox</button><button class="active" data-ntab="settings">Settings</button></div>
@@ -41,9 +154,11 @@ async function renderNotificationSettingsOnly(){
     if(inboxTab)inboxTab.onclick=()=>renderNotificationCenter();
     if(settingsTab)settingsTab.onclick=()=>switchNotificationTab('settings',settingsTab);
     renderSettings(prefs);
-  }catch(e){body.innerHTML=`<div class="notificationEmpty">${esc(e.message)}</div>`}
+  }catch(e){if(currentNotificationRead(context,read,intent))body.innerHTML=`<div class="notificationEmpty">${esc(e.message)}</div>`}
+  finally{if(sameNotificationView(context)&&read===notificationReadEpoch)body.removeAttribute('aria-busy')}
 }
 async function openNotificationSettings(){
+  startNotificationView();
   ensureNotificationUi();
   document.getElementById('notificationBackdrop').classList.remove('hidden');
   document.body.style.overflow='hidden';
@@ -64,9 +179,15 @@ const QUICK_NOTIFICATION_MODES={
 function sameModePreference(a,b){return a.in_app===b.in_app&&a.email===b.email&&a.push===b.push}
 function detectNotificationMode(p){const cats=p?.categories||[];if(cats.length&&cats.every(cat=>sameModePreference(effectiveCategoryPreference(p,cat),QUICK_NOTIFICATION_MODES.recommended(cat))))return'recommended';if(cats.length&&cats.every(cat=>sameModePreference(effectiveCategoryPreference(p,cat),QUICK_NOTIFICATION_MODES.essential(cat))))return'essential';return'custom'}
 async function renderNotificationCenter(){
-  const body=document.getElementById('notificationBody');body.innerHTML='<div class="notificationLoading">Loading…</div>';
+  const context=notificationViewContext();
+  if(!await waitForNotificationLocale(context))return;
+  const read=++notificationReadEpoch,intent=context.session.intent;
+  const body=document.getElementById('notificationBody');if(!body)return;
+  if(!body.children.length)body.innerHTML='<div class="notificationLoading">Loading…</div>';
+  body.setAttribute('aria-busy','true');
   try{
     const [rows,prefs]=await Promise.all([api('/api/notifications?limit=80&threaded=all'),api('/api/notifications/preferences')]);
+    if(!currentNotificationRead(context,read,intent))return;
     notificationPanel={rows,prefs};
     const unreadCount=rows.filter(x=>Number(x.unread_count??(!x.read_at?1:0))>0).length;
     const actionCount=rows.filter(x=>Number(x.unread_count??(!x.read_at?1:0))>0&&needsNotificationAction(x)).length;
@@ -82,7 +203,8 @@ async function renderNotificationCenter(){
     document.getElementById('markAllRead').onclick=async()=>{await api('/api/notifications/read-all',{method:'POST',body:'{}'});await renderNotificationCenter();await refreshUnread()};
     document.getElementById('refreshNotifications').onclick=renderNotificationCenter;
     renderNotificationList(rows);renderSettings(prefs);
-  }catch(e){body.innerHTML=`<div class="notificationEmpty">${esc(e.message)}</div>`}
+  }catch(e){if(currentNotificationRead(context,read,intent))body.innerHTML=`<div class="notificationEmpty">${esc(e.message)}</div>`}
+  finally{if(sameNotificationView(context)&&read===notificationReadEpoch)body.removeAttribute('aria-busy')}
 }
 function renderNotificationList(rows){
   const box=document.getElementById('notificationList');if(!box)return;
@@ -100,7 +222,7 @@ function renderNotificationList(rows){
   box.querySelectorAll('[data-notification]').forEach(card=>card.onclick=async e=>{if(e.target.closest('[data-dismiss]'))return;const id=Number(card.dataset.notification),n=rows.find(x=>Number(x.recipient_id)===id);if(card.classList.contains('unread')){await api(`/api/notifications/${id}/read`,{method:'PATCH',body:JSON.stringify({threaded:true})}).catch(()=>{});card.classList.remove('unread');card.classList.add('read');await refreshUnread()}if(n?.data_json?.action==='manage_profiles'){closeNotifications();window.BusinessLifeShell?.openAccountSettings?.('profiles');return}if(n?.data_json?.action==='open_inventory'||n?.entity_type==='inventory_item'||n?.entity_type==='inventory_lot'){closeNotifications();try{const inventoryId=Number(n?.data_json?.inventory_id||(n?.entity_type==='inventory_item'?n.entity_id:0))||null,lotId=Number(n?.data_json?.lot_id||(n?.entity_type==='inventory_lot'?n.entity_id:0))||null;if(window.BusinessLifeInventory?.openNotificationContext)await window.BusinessLifeInventory.openNotificationContext({inventoryId,lotId});else{const q=new URLSearchParams();if(inventoryId)q.set('inventory_id',inventoryId);if(lotId)q.set('inventory_lot',lotId);window.location.assign('/?'+q.toString())}}catch(err){toast(err.message||'Could not open Inventory.')}return}if(n?.event_code==='delivery.offer_received'||n?.entity_type==='delivery_offer'){closeNotifications();try{if(!window.BusinessLifeDelivery?.openCourierWorkspace)await import('/delivery-ui.js');await window.BusinessLifeDelivery?.openCourierWorkspace?.('Deliveries')}catch(err){toast(err.message||'Could not open delivery offers.')}return}if(n?.entity_type==='profile_application'&&n.entity_id){const applicationId=Number(n.entity_id),adminNotification=String(n.role_hint||'').toLowerCase()==='admin';closeNotifications();try{if(adminNotification){if(window.BusinessLifeAdminConsole?.openProfileApplication)await window.BusinessLifeAdminConsole.openProfileApplication(applicationId);else window.location.assign('/admin?application='+encodeURIComponent(applicationId))}else{if(window.BusinessLifeProfileGovernance?.openApplicationById)await window.BusinessLifeProfileGovernance.openApplicationById(applicationId);else window.location.assign('/?profile_application='+encodeURIComponent(applicationId))}}catch(err){toast(err.message||'Could not open this profile application.')}return}if(n?.entity_type==='support_ticket'&&n.entity_id){const ticketId=Number(n.entity_id);try{closeNotifications();if(window.BusinessLifeAdminConsole?.openSupportTicket)await window.BusinessLifeAdminConsole.openSupportTicket(ticketId);else if(window.BusinessLifeFeatureLoader?.openSupportTicket)await window.BusinessLifeFeatureLoader.openSupportTicket(ticketId);else if(window.BusinessLifeAdminOps?.openTicket)await window.BusinessLifeAdminOps.openTicket(ticketId);else{window.__ABL_LAZY_FEATURES__=true;await import('/admin-operations-ui.js');await window.BusinessLifeAdminOps.openTicket(ticketId)}}catch(err){toast(err.message||'Could not open this support ticket.')}}});
   box.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=async e=>{e.stopPropagation();await api(`/api/notifications/${b.dataset.dismiss}?threaded=all`,{method:'DELETE'});b.closest('.notificationCard')?.remove();await refreshUnread()});
 }
-function switchNotificationTab(tab,btn){document.querySelectorAll('[data-ntab]').forEach(x=>x.classList.toggle('active',x===btn));document.getElementById('notificationInbox').classList.toggle('hidden',tab!=='inbox');document.getElementById('notificationSettings').classList.toggle('hidden',tab!=='settings')}
+function switchNotificationTab(tab,btn){++notificationViewEpoch;++notificationReadEpoch;document.querySelectorAll('[data-ntab]').forEach(x=>x.classList.toggle('active',x===btn));document.getElementById('notificationInbox').classList.toggle('hidden',tab!=='inbox');document.getElementById('notificationSettings').classList.toggle('hidden',tab!=='settings');if(tab==='settings'&&notificationPanel.prefs)renderSettings(notificationPanel.prefs)}
 function prefFor(category){return notificationPanel?.prefs?.preferences?.find(x=>x.category===category&&x.profile_role==='')||null}
 function renderSettings(p){
   const box=document.getElementById('notificationSettings');if(!box)return;
@@ -141,9 +263,11 @@ function renderSettings(p){
     </div>
 
     <details class="notificationSettingsGroup">
-      <summary><span><strong>Language</strong><small>Language used for notification text and supported voices.</small></span><b>${p.preferred_locale==='fil-PH'?'Filipino / Tagalog':'English'}</b></summary>
+      <summary><span><strong>Language</strong><small>Language used for notification text and supported voices.</small></span><b id="notificationLocaleLabel">${p.preferred_locale==='fil-PH'?'Filipino / Tagalog':'English'}</b></summary>
       <div class="notificationSettingsGroupBody">
         <label class="compactSettingLabel">Notification language<select id="notificationLocale"><option value="en-PH" ${p.preferred_locale==='en-PH'?'selected':''}>English (Philippines)</option><option value="fil-PH" ${p.preferred_locale==='fil-PH'?'selected':''}>Filipino / Tagalog</option></select></label>
+        <small id="notificationLocaleStatus" role="status" aria-live="polite"></small>
+        <button id="notificationLocaleRetry" type="button" hidden>Try language change again</button>
       </div>
     </details>
 
@@ -204,7 +328,7 @@ function renderSettings(p){
     </details>`;
 
   box.querySelectorAll('[data-notification-mode]').forEach(button=>button.onclick=applyQuickNotificationMode);
-  document.getElementById('notificationLocale').onchange=async e=>{try{await api('/api/notifications/locale',{method:'PUT',body:JSON.stringify({locale:e.target.value})});const refreshed=await api('/api/notifications/preferences');notificationPanel.prefs=refreshed;renderSettings(refreshed);toast('Notification language updated.')}catch(err){toast(err.message);}};
+  bindNotificationLocaleControls();
   document.getElementById('enablePush').onclick=enablePush;
   for(const id of ['notificationSounds','notificationVibration','notificationImportantAlerts'])document.getElementById(id).onchange=saveAttentionPreferences;
   box.querySelectorAll('[data-sound-slot]').forEach(select=>select.onchange=saveSoundPreference);
@@ -215,13 +339,19 @@ async function applyQuickNotificationMode(e){
   const mode=e.currentTarget.dataset.notificationMode;
   if(mode==='custom'){toast('Open a section below to customize notifications.');return}
   const preset=QUICK_NOTIFICATION_MODES[mode];if(!preset)return;
+  const context=notificationViewContext();
   const buttons=[...document.querySelectorAll('[data-notification-mode]')];buttons.forEach(b=>b.disabled=true);
   try{
     const prefs=notificationPanel?.prefs||{};
     await Promise.all((prefs.categories||[]).map(cat=>{const v=preset(cat);return api('/api/notifications/preferences',{method:'PUT',body:JSON.stringify({category:cat,profile_role:'',in_app_enabled:cat==='security'?true:v.in_app,email_enabled:v.email,push_enabled:v.push})})}));
-    const refreshed=await api('/api/notifications/preferences');notificationPanel.prefs=refreshed;renderSettings(refreshed);
+    if(!await waitForNotificationLocale(context))return;
+    const read=++notificationReadEpoch,intent=context.session.intent;
+    const refreshed=await api('/api/notifications/preferences');
+    if(!currentNotificationRead(context,read,intent))return;
+    notificationPanel.prefs=refreshed;renderSettings(refreshed);
+    document.getElementById('notificationBody')?.removeAttribute('aria-busy');
     toast(mode==='recommended'?'Recommended notifications restored.':'Essential-only notifications applied.');
-  }catch(err){toast(err.message||'Could not update notification mode.');await renderNotificationCenter()}
+  }catch(err){if(sameNotificationView(context)){toast(err.message||'Could not update notification mode.');await renderNotificationCenter()}}
   finally{buttons.forEach(b=>b.disabled=false)}
 }
 async function saveAttentionPreferences(){
@@ -351,7 +481,8 @@ function boot(){
   pollTimer=setInterval(()=>{if(!document.hidden)refreshForegroundNotifications()},60000);
   document.addEventListener('pointerdown',noteAudioInteraction,{passive:true});
   document.addEventListener('keydown',noteAudioInteraction);
-  document.addEventListener('abl:profile-state',()=>{addBell();if(foregroundVoiceToken!==token()){foregroundVoiceReady=false;primeForegroundVoice()}});
+  document.addEventListener('abl:profile-state',()=>{reconcileNotificationNavigation();addBell();if(foregroundVoiceToken!==token()){foregroundVoiceReady=false;primeForegroundVoice()}});
+  document.addEventListener('abl:auth-expired',()=>{reconcileNotificationSession();closeNotifications()});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshForegroundNotifications()});
   if('serviceWorker'in navigator)navigator.serviceWorker.addEventListener('message',event=>{
     if(event.data?.type!=='business-life-notification-push')return;
