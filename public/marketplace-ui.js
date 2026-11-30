@@ -1517,18 +1517,20 @@ function catalogEditorId(value){
   if(typeof value!=='number'&&(typeof value!=='string'||!/^[1-9][0-9]*$/.test(value)))return null;
   const id=Number(value);return Number.isSafeInteger(id)&&id>0?id:null;
 }
+function catalogEditorNodesCurrent(request){return Boolean(request&&document.getElementById('catalogEditorBackdrop')===request.backdrop&&document.getElementById('catalogEditorPanel')===request.panel)}
+function discardCatalogEditorRead(request){if(catalogEditorRequest===request){catalogEditorGeneration++;catalogEditorRequest=null}}
 function catalogEditorOwnerCurrent(request){
   return Boolean(request&&catalogEditorRequest===request&&request.generation===catalogEditorGeneration
     &&merchantMarketSurface==='catalog'&&merchantMarketContext===request.context
     &&request.businessId===merchantMarketContext?.businessId&&merchantMarketContextCurrent()
     &&sameMerchantMarketIdentity(request.owner,merchantMarketIdentity())
     &&marketWorkspace&&document.getElementById('marketWorkspace')===marketWorkspace&&!marketWorkspace.classList.contains('hidden')
-    &&document.getElementById('catalogEditorBackdrop')===request.backdrop
-    &&document.getElementById('catalogEditorPanel')===request.panel&&!request.backdrop.classList.contains('hidden'));
+    &&catalogEditorNodesCurrent(request)&&!request.backdrop.classList.contains('hidden'));
 }
 function catalogEditorReadCurrent(request){
   // A superseded read must not close or clear the editor that replaced it.
   if(catalogEditorRequest!==request||request.generation!==catalogEditorGeneration)return false;
+  if(!catalogEditorNodesCurrent(request)){discardCatalogEditorRead(request);return false}
   if(document.hidden||!catalogEditorOwnerCurrent(request)){closeCatalogEditor();return false}
   return true;
 }
@@ -1606,7 +1608,8 @@ function catalogEditorMarkup(data){
 async function openCatalogEditor(productId){
   const id=catalogEditorId(productId);
   if(!id||merchantMarketSurface!=='catalog'||!merchantMarketVisible()||!merchantMarketContextCurrent()){
-    if(catalogEditorRequest&&!catalogEditorOwnerCurrent(catalogEditorRequest))closeCatalogEditor();
+    if(catalogEditorRequest&&!catalogEditorNodesCurrent(catalogEditorRequest))discardCatalogEditorRead(catalogEditorRequest);
+    else if(catalogEditorRequest&&!catalogEditorOwnerCurrent(catalogEditorRequest))closeCatalogEditor();
     return;
   }
   ensureMarket();
@@ -1713,6 +1716,7 @@ function observeMarket(){
   document.addEventListener('abl:merchant-today-data',reconcileMerchantMarketBusiness,{passive:true});
   document.addEventListener('abl:auth-expired',()=>{invalidateMerchantMarket({hide:true,resetFilters:true});marketMe=null},{passive:true});
   document.addEventListener('visibilitychange',()=>{
+    if(catalogEditorRequest&&!catalogEditorNodesCurrent(catalogEditorRequest))discardCatalogEditorRead(catalogEditorRequest);
     if(catalogEditorRequest&&((document.hidden&&catalogEditorRequest.pending)||!catalogEditorOwnerCurrent(catalogEditorRequest)))closeCatalogEditor();
     if(!merchantMarketSurface)return;
     if(document.hidden){
