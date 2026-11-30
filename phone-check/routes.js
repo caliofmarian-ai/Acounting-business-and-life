@@ -90,16 +90,20 @@ export function registerPhoneCheck(app,{pool,identity,json,clock=Date.now}){
   });
   // Only this owner's embedded view opts into same-origin framing. The ordinary
   // gateway still renders the root through its normal middleware and feature flags.
-  app.get('/',(req,res,next)=>req.query.owner_merchant_screen==='1'?owner(req,res,next):next('route'),
-    (req,res,next)=>{
-      if(req.get('sec-fetch-dest')!=='iframe')return res.sendStatus(403);
-      res.set('Content-Security-Policy',"frame-ancestors 'self'; form-action 'none'; base-uri 'self'; object-src 'none'");
-      res.set('Permissions-Policy','microphone=(), camera=(), geolocation=()');
-      const reportPolicy=res.get('Content-Security-Policy-Report-Only');
-      if(reportPolicy)res.set('Content-Security-Policy-Report-Only',reportPolicy.replace("frame-ancestors 'none'","frame-ancestors 'self'"));
-      next('route');
-    });
+  function frame(req,res,next){
+    if(req.get('sec-fetch-dest')!=='iframe')return res.sendStatus(403);
+    res.set('Content-Security-Policy',"frame-ancestors 'self'; form-action 'none'; base-uri 'self'; object-src 'none'");
+    res.set('Permissions-Policy','microphone=(), camera=(), geolocation=()');
+    const reportPolicy=res.get('Content-Security-Policy-Report-Only');
+    if(reportPolicy)res.set('Content-Security-Policy-Report-Only',reportPolicy.replace("frame-ancestors 'none'","frame-ancestors 'self'"));
+    req.url='/';
+    next('route');
+  }
+  app.get('/',(req,res,next)=>req.query.owner_merchant_screen==='1'?owner(req,res,next):next('route'),frame);
   app.use(api,owner);
+  // API paths pass through the installed service worker without it re-fetching
+  // navigation as an empty-destination request. Keep the genuine iframe check.
+  app.get(api+'/merchant-screen',frame);
   app.get(api+'/client.js',(_req,res)=>res.sendFile('client.js',{root,cacheControl:false}));
   app.get(api+'/screens.js',(_req,res)=>res.sendFile('screens.js',{root,cacheControl:false}));
   app.get(api+'/screens.css',(_req,res)=>res.sendFile('screens.css',{root,cacheControl:false}));

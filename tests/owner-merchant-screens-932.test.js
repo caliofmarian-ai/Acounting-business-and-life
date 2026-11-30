@@ -19,13 +19,15 @@ test('normal root keeps its policy, while the expiring owner-only frame reuses t
     const rendered = await fetch(origin);
     const ordinary = await rendered.text();
     assert.match(rendered.headers.get('content-security-policy-report-only'), /frame-ancestors 'none'/);
-    const frame = async () => fetch(origin + '/?owner_merchant_screen=1', {headers: {'Sec-Fetch-Dest': 'iframe'}});
+    const frame = async (path='/api/owner-phone-check/merchant-screen') => fetch(origin + path, {headers: {'Sec-Fetch-Dest': 'iframe'}});
     const permitted = await frame();
     assert.equal(permitted.status, 200);
     assert.equal(await permitted.text(), ordinary);
     assert.match(permitted.headers.get('content-security-policy'), /frame-ancestors 'self'; form-action 'none'/);
     assert.match(permitted.headers.get('permissions-policy'), /microphone=\(\)/);
     assert.match(permitted.headers.get('cache-control'), /no-store/);
+    assert.equal(await (await frame('/?owner_merchant_screen=1')).text(),ordinary);
+    assert.equal((await fetch(origin + '/api/owner-phone-check/merchant-screen')).status,403);
     assert.equal((await fetch(origin + '/?owner_merchant_screen=1')).status, 403);
     const submit = fields => fetch(origin + '/api/owner-phone-check/result', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
