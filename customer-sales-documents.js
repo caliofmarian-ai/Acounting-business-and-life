@@ -244,6 +244,76 @@ const documentPublic=row=>({
   total:row.snapshot_json?.total,paid:row.snapshot_json?.merchant_recorded_payment,
   amount_due:row.snapshot_json?.amount_due,fiscal_status:'internal_evidence'
 });
+const providerEmailStates=Object.freeze({
+  'email.sent':'sent','email.delivered':'delivered',
+  'email.delivery_delayed':'delivery_delayed','email.bounced':'bounced',
+  'email.complained':'complained','email.failed':'failed','email.suppressed':'suppressed'
+});
+const localEmailStates=new Set(['queued','delivering','retry','not_configured','skipped','failed']);
+const deliveryTime=value=>{
+  try{return new Date(orderSourceTime(value)).toISOString()}catch{return null}
+};
+// The worker's legacy "delivered" state means provider acceptance, not
+// delivery to the recipient. Only a recorded provider event can prove that.
+function documentEmailDelivery(row){
+  if(!row)return{status:'unknown',requested_at:null,updated_at:null};
+  if(row.send_id===null)return{status:'not_requested',requested_at:null,updated_at:null};
+  const requested_at=deliveryTime(row.requested_at);
+  let status='unknown',updated_at=requested_at;
+  if(row.send_customer_matches===true){
+    if(row.queue_status==='pending'||row.queue_status==='queue_failed')status=row.queue_status;
+    else if(row.queue_status==='queued'&&row.delivery_id!==null&&row.delivery_id!==undefined){
+      updated_at=deliveryTime(row.delivery_updated_at)||requested_at;
+      const providerState=row.provider==='resend'&&Object.hasOwn(providerEmailStates,row.provider_event_type)
+        ?providerEmailStates[row.provider_event_type]:null;
+      if(row.provider_event_type!==null&&row.provider_event_type!==undefined){
+        status=providerState||'unknown';
+        updated_at=deliveryTime(row.provider_event_at)||updated_at;
+      }else if(row.delivery_status==='delivered'){
+        if(row.provider==='resend'&&row.provider_status==='accepted')status='accepted';
+      }else if(localEmailStates.has(row.delivery_status))status=row.delivery_status;
+    }
+  }
+  return{status,requested_at,updated_at};
+}
+async function publicDocumentsWithEmailDelivery(pool,documents){
+  if(!documents.length)return[];
+  // Select the latest request BEFORE resolving its event. A failed/new request
+  // must never fall back to an older successfully sent document email. One
+  // bounded query serves the complete authorized page (at most 100 records).
+  const q=await pool.query(`
+    SELECT document.id AS document_id,latest.id AS send_id,latest.queue_status,
+      latest.created_at AS requested_at,
+      latest.customer_account_id=document.customer_account_id AS send_customer_matches,
+      delivery.id AS delivery_id,delivery.status AS delivery_status,delivery.provider,
+      delivery.provider_status,delivery.updated_at AS delivery_updated_at,
+      provider_event.event_type AS provider_event_type,provider_event.occurred_at AS provider_event_at
+    FROM customer_sales_documents document
+    LEFT JOIN LATERAL (
+      SELECT s.id,s.customer_account_id,s.notification_event_id,s.event_key,s.queue_status,s.created_at
+      FROM customer_sales_document_sends s WHERE s.document_id=document.id
+      ORDER BY s.created_at DESC,s.id DESC LIMIT 1
+    ) latest ON TRUE
+    LEFT JOIN notification_events event ON event.id=latest.notification_event_id
+      AND event.event_key=latest.event_key AND event.event_code='order.billing_document'
+      AND event.source_service='sales_documents' AND event.entity_type='order'
+      AND event.entity_id=document.order_id::text
+    LEFT JOIN notification_recipients recipient ON recipient.event_id=event.id
+      AND recipient.account_id=document.customer_account_id
+      AND recipient.account_id=latest.customer_account_id
+    LEFT JOIN notification_deliveries delivery ON delivery.recipient_id=recipient.id AND delivery.channel='email'
+    LEFT JOIN LATERAL (
+      SELECT p.event_type,p.occurred_at FROM notification_provider_events p
+      WHERE p.delivery_id=delivery.id AND p.provider='resend' AND delivery.provider='resend'
+        AND p.provider_reference=delivery.provider_reference
+      ORDER BY p.occurred_at DESC,p.id DESC LIMIT 1
+    ) provider_event ON TRUE
+    WHERE document.id=ANY($1::bigint[])
+  `,[documents.map(document=>id(document.id,'Document'))]);
+  const deliveries=new Map(q.rows.map(row=>[String(row.document_id),documentEmailDelivery(row)]));
+  return documents.map(document=>({...documentPublic(document),
+    email_delivery:deliveries.get(String(document.id))||documentEmailDelivery(null)}));
+}
 async function merchantPermission(pool,accountId,businessId){
   const q=await pool.query(`
     SELECT 1 FROM accounts a
@@ -443,8 +513,9 @@ export function registerCustomerSalesDocumentRoutes({app,pool,body,identity}){
         SELECT * FROM customer_sales_documents
          WHERE customer_account_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100
       `,[actor]);
+      const documents=await publicDocumentsWithEmailDelivery(pool,q.rows);
       await requireCurrentDocumentReader(req,identity,actor,pool);
-      res.json({documents:q.rows.map(documentPublic)});
+      res.json({documents});
     }catch(e){next(e)}
   });
   app.get('/api/notifications/order-sales-documents/merchant-orders',async(req,res,next)=>{
@@ -472,8 +543,9 @@ export function registerCustomerSalesDocumentRoutes({app,pool,body,identity}){
       const businessId=id(req.query.business_id,'business_id');
       await requireMerchantBusiness(pool,actor,businessId);
       const q=await pool.query('SELECT * FROM customer_sales_documents WHERE business_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100',[businessId]);
+      const documents=await publicDocumentsWithEmailDelivery(pool,q.rows);
       await requireCurrentDocumentReader(req,identity,actor,pool,null,businessId);
-      res.json({documents:q.rows.map(documentPublic)});
+      res.json({documents});
     }catch(e){next(e)}
   });
   app.post('/api/notifications/order-sales-documents/orders/:id/send',body,async(req,res,next)=>{
@@ -544,8 +616,9 @@ export function registerCustomerSalesDocumentRoutes({app,pool,body,identity}){
   app.get('/api/notifications/order-sales-documents/:id',async(req,res,next)=>{
     try{
       const actor=id((await identity(req)).account.id,'Account'),doc=await authorizedDocument(pool,actor,req.params.id);
+      const [document]=await publicDocumentsWithEmailDelivery(pool,[doc]);
       await requireCurrentDocumentReader(req,identity,actor,pool,doc);
-      res.json({document:documentPublic(doc),snapshot:doc.snapshot_json});
+      res.json({document,snapshot:doc.snapshot_json});
     }catch(e){next(e)}
   });
   app.get('/api/notifications/order-sales-documents/:id/print',async(req,res,next)=>{
@@ -557,4 +630,5 @@ export function registerCustomerSalesDocumentRoutes({app,pool,body,identity}){
     }catch(e){next(e)}
   });
 }
-export const customerSalesDocumentInternals={merchantPermission,authorizedDocument,queueDocument};
+export const customerSalesDocumentInternals={merchantPermission,authorizedDocument,queueDocument,
+  documentEmailDelivery,publicDocumentsWithEmailDelivery};
