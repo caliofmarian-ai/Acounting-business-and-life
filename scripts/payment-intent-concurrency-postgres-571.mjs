@@ -308,7 +308,7 @@ test('payment key atomicity and scoped replay (isolated PostgreSQL)',{timeout:60
         const waiting=await pool.query(`
           SELECT COUNT(*)::int n FROM pg_stat_activity
           WHERE datname=current_database() AND wait_event_type='Lock'
-            AND query LIKE 'SELECT id,amount,currency_code,status FROM payment_intents WHERE id::text=%'
+            AND query LIKE 'SELECT % FROM payment_intents WHERE id::text=$1 OR public_id=$1 FOR UPDATE'
         `);
         assert.ok(waiting.rows[0].n>=1,'actual PostgreSQL row lock wait must be observable');
       }finally{
