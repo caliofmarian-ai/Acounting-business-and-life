@@ -34,3 +34,24 @@ test('other profiles cannot enter the Merchant agent workspace',async()=>{
   assert.equal(b.document.getElementById('merchantAgentsWorkspace'),null);
   assert.equal(b.calls.length,0);
 });
+
+test('the agent connection editor survives refresh and a changed catalog requires review',async()=>{
+  const b=browser();
+  await b.boot();
+  const product={id:3,source_kind:'marketplace_product',name:'Soup',selling_price:35,available:true};
+  const opening=b.window.BusinessLifeOrders.openMerchantAgents();
+  await flush();b.respond(b.calls[0],[product]);await opening;
+  const form=b.document.getElementById('counterOrderForm');
+  const workspace=b.document.getElementById('merchantAgentsWorkspace');
+  const panel=workspace.querySelector('[data-live-counter]');
+  for(const notify of panel.listeners.input)notify();
+  const refresh=b.context.renderMerchantOrders(true,true);
+  await flush();b.respond(b.calls[1],[{...product,selling_price:40}]);await refresh;
+  assert.equal(workspace.querySelector('[data-live-counter]'),panel);
+  assert.equal(b.document.getElementById('counterOrderForm'),form);
+  assert.equal(form.hidden,true);
+  assert.equal(form.counterCatalogChanged,true);
+  assert.match(workspace.querySelector('[data-counter-refresh-status]').textContent,/catalog changed/);
+  assert.equal(workspace.querySelector('[data-counter-reload]').hidden,false);
+  assert.ok(b.calls.every(call=>!call.options.method));
+});
