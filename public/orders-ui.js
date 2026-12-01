@@ -120,8 +120,8 @@ function selectedMerchantBusiness(){
   const businesses=window.BusinessLifeProfileState?.snapshot?.businesses;
   return Number.isInteger(id)&&id>0&&Array.isArray(businesses)&&businesses.some(b=>Number(b.id)===id)?id:null;
 }
-function orderViewCurrent(context){
-  if(!context||context.viewEpoch!==ordersViewEpoch||context.mode!==ordersMode||document.hidden||!ordersVisible())return false;
+function orderViewCurrent(context,allowHidden=false){
+  if(!context||context.viewEpoch!==ordersViewEpoch||context.mode!==ordersMode||(!allowHidden&&document.hidden)||!ordersVisible())return false;
   const identity=orderIdentity();
   if(!validOrderIdentity(identity,context.mode)||!sameOrderIdentity(context.owner,identity))return false;
   const selected=context.mode==='merchant'?(selectedMerchantBusiness()??merchantBusinessId):null;
@@ -131,7 +131,7 @@ function orderReadCurrent(request){return ordersRequest===request&&orderViewCurr
 function orderOperation(form=null){return {owner:orderIdentity(),mode:ordersMode,viewEpoch:ordersViewEpoch,businessId:merchantBusinessId,renderEpoch:ordersRenderEpoch,form}}
 function beginOrderMutation(operation){if(!orderOperationCurrent(operation)||(ordersMutation&&orderViewCurrent(ordersMutation)))return false;ordersRequest=null;ordersMutation=operation;return true}
 function endOrderMutation(operation){if(ordersMutation===operation)ordersMutation=null}
-function orderOperationCurrent(operation){return orderViewCurrent(operation)&&operation.renderEpoch===ordersRenderEpoch&&(!operation.form||document.getElementById(operation.form.id)===operation.form)}
+function orderOperationCurrent(operation,allowHidden=false){return orderViewCurrent(operation,allowHidden)&&operation.renderEpoch===ordersRenderEpoch&&(!operation.form||document.getElementById(operation.form.id)===operation.form)}
 function readOrders(mode,showLoading,force,load){
   const owner=orderIdentity();
   if(mode!==ordersMode||document.hidden||!ordersVisible())return Promise.resolve();
@@ -142,7 +142,7 @@ function readOrders(mode,showLoading,force,load){
   if(!force&&ordersRequest&&orderReadCurrent(ordersRequest))return ordersRequest.promise;
   const request={owner,mode,viewEpoch:ordersViewEpoch,businessId:mode==='merchant'?(selectedMerchantBusiness()??merchantBusinessId):null};
   ordersRequest=request;
-  if(showLoading){
+  if(showLoading&&!openCounterDraft()){
     ordersRenderEpoch++;
     orderWorkspace.innerHTML=header(mode==='merchant'?'Orders':'My Orders',mode==='merchant'?'Customer orders for the selected business':'Preparation, payment and pickup status in one place')+'<div class="ordersEmpty" role="status">Loading orders…</div>';
     // Loading replaces the header too: keep Back usable and let repeated
@@ -150,7 +150,11 @@ function readOrders(mode,showLoading,force,load){
     bindHeader(()=>mode==='merchant'?renderMerchantOrders(true):renderCustomerOrders(true));
   }
   request.promise=(async()=>{
-    try{await load(request)}catch(error){if(orderReadCurrent(request))ordersLoadError(error,mode)}
+    try{await load(request)}catch(error){if(orderReadCurrent(request)){
+      const draft=openCounterDraft();
+      if(draft)draft.querySelector('[data-counter-refresh-status]').textContent="We couldn’t refresh Orders. Your draft is still here. Tap Refresh to try again.";
+      else ordersLoadError(error,mode);
+    }}
     finally{if(ordersRequest===request)ordersRequest=null}
   })();
   return request.promise;
@@ -240,6 +244,17 @@ async function loadDirectSaleInventory(businessId){
   try{return {items:await oapi(`/api/orders/inventory?business_id=${encodeURIComponent(businessId)}`),error:''}}
   catch(error){return {items:[],error:error?.message||'Inventory could not be loaded.'}}
 }
+// Keep the editor itself mounted. A provider credential must never be copied
+// into draft state, browser storage or a replacement form.
+function openCounterDraft(){
+  const view=counterIntentView;
+  if(!view||counterIntent||counterHistoryReviewRequired||view.form.counterOrderAcknowledged||
+    !orderOperationCurrent(view.operation,true))return null;
+  const form=view.form,panel=form.parentElement?.querySelector('[data-live-counter]');
+  const voiceInProgress=panel?.querySelector('[data-review]')?.hidden===false||
+    panel?.querySelector('[data-stop]')?.hidden===false;
+  return (form.counterEdited||form.liveOrderQuote||voiceInProgress)?form:null;
+}
 function renderMerchantOrders(showLoading=true,force=false){return readOrders('merchant',showLoading,force,async request=>{
     const businessId=await resolveMerchantBusiness(request);if(businessId==null||!orderReadCurrent(request))return;
     const [orders,products,inventory]=await Promise.all([
@@ -247,11 +262,33 @@ function renderMerchantOrders(showLoading=true,force=false){return readOrders('m
       loadProducts(businessId),loadDirectSaleInventory(businessId)
     ]);
     if(!orderReadCurrent(request))return;
-    productsCache=products.items;productsLoadError=products.error;directSaleInventory=inventory.items;directSaleInventoryError=inventory.error;
-    ordersRenderEpoch++;
     const active=orders.filter(o=>!['completed','cancelled'].includes(o.order_status));const due=ordersReceivableTotal(orders);
     const lanes=[['Waiting',['awaiting_customer_presence','awaiting_payment']],['Accepted',['accepted']],['Preparing',['preparing']],['Ready',['ready','handoff_to_delivery']]];
-    orderWorkspace.innerHTML=header('Orders','Customer orders for the selected business')+`<div class="orderSummaryStrip"><div class="orderSummaryMetric"><small>Active</small><strong>${active.length}</strong></div><div class="orderSummaryMetric"><small>Ready</small><strong>${orders.filter(o=>o.order_status==='ready').length}</strong></div><div class="orderSummaryMetric"><small>Receivable</small><strong>${php(due)}</strong></div></div>${directSaleProductForm()}${counterForm()}<div class="ordersBoard">${lanes.map(([name,statuses])=>lane(name,orders.filter(o=>statuses.includes(o.order_status)))).join('')}</div>`;
+    const metrics=`<div class="orderSummaryMetric"><small>Active</small><strong>${active.length}</strong></div><div class="orderSummaryMetric"><small>Ready</small><strong>${orders.filter(o=>o.order_status==='ready').length}</strong></div><div class="orderSummaryMetric"><small>Receivable</small><strong>${php(due)}</strong></div>`;
+    const board=`${lanes.map(([name,statuses])=>lane(name,orders.filter(o=>statuses.includes(o.order_status)))).join('')}`;
+    const draft=openCounterDraft();
+    if(draft){
+      orderWorkspace.querySelector('.orderSummaryStrip').innerHTML=metrics;
+      orderWorkspace.querySelector('.ordersBoard').innerHTML=board;
+      bindMerchantActions();
+      const catalogChanged=Boolean(products.error)||JSON.stringify(products.items)!==JSON.stringify(productsCache);
+      draft.counterCatalogChanged=catalogChanged;
+      draft.querySelector('[data-counter-submit]').disabled=catalogChanged;
+      draft.querySelector('[data-counter-reload]').hidden=!catalogChanged;
+      draft.querySelector('[data-counter-refresh-status]').textContent=products.error
+        ?'Catalog could not be checked. Your draft is still here. Tap Refresh to try again.'
+        :catalogChanged?'The catalog changed. Review the current catalog before creating this order.':'';
+      const directCard=orderWorkspace.querySelector('.orderDirectSaleCard');
+      if(directCard&&!directCard.open){
+        directSaleInventory=inventory.items;directSaleInventoryError=inventory.error;
+        directCard.outerHTML=directSaleProductForm();
+        bindDirectSaleProductForm();
+      }
+      return;
+    }
+    productsCache=products.items;productsLoadError=products.error;directSaleInventory=inventory.items;directSaleInventoryError=inventory.error;
+    ordersRenderEpoch++;
+    orderWorkspace.innerHTML=header('Orders','Customer orders for the selected business')+`<div class="orderSummaryStrip">${metrics}</div>${directSaleProductForm()}${counterForm()}<div class="ordersBoard">${board}</div>`;
     bindHeader(()=>renderMerchantOrders(true,true));bindDirectSaleProductForm();bindCounterForm();bindMerchantActions();
 })}
 function directSaleProductForm(){
@@ -332,7 +369,7 @@ function liveVoicePanel(){
     <div class="orderCreateActions"><button type="button" class="counterChoiceButton" data-start disabled>Start voice call</button><button type="button" class="counterChoiceButton" data-mute aria-pressed="false" hidden>Mute</button><button type="button" class="counterChoiceButton" data-stop hidden>End call</button></div>
     <p role="status" aria-live="polite"></p><p data-summary></p><button type="button" class="counterChoiceButton" data-review hidden>Review this order</button></section>`
 }
-function counterForm(){return `<section class="orderCreateCard"><h2>+ New counter order</h2><p>Create a present/walk-in order without leaving the Merchant workspace. Active private Catalog items are available here.</p>${liveVoicePanel()}<form id="counterOrderForm" class="orderCreateGrid"><div class="orderCreateGrid two"><label>Customer name<input id="counterCustomer" placeholder="Walk-in customer"></label><label>Payment<select id="counterPayment"><option value="cash">Cash</option><option value="online">Online / digital</option></select></label></div><div class="counterProducts">${productsCache.length?productsCache.map(p=>counterProductRow(p)).join(''):productsLoadError?`<div class="ordersEmpty ordersInlineError" role="alert">Counter catalog could not be loaded. Use Refresh to try again.<small>${h(productsLoadError)}</small></div>`:'<div class="ordersEmpty">Create active products in Catalog first.</div>'}</div><label>Order note<textarea id="counterNote" rows="2" placeholder="No onions, extra sauce…"></textarea></label><div class="orderCreateActions"><button class="createOrderPrimary" data-counter-submit type="submit">Create order</button><button type="button" class="counterChoiceButton" data-live-edit hidden>Edit draft manually</button><button class="createOrderPrimary" data-counter-reviewed type="button" hidden>I checked existing Orders</button></div><div id="counterMessage" class="avatarHint" role="status" aria-live="polite"></div></form></section>`}
+function counterForm(){return `<section class="orderCreateCard"><h2>+ New counter order</h2><p>Create a present/walk-in order without leaving the Merchant workspace. Active private Catalog items are available here.</p>${liveVoicePanel()}<form id="counterOrderForm" class="orderCreateGrid"><div class="orderCreateGrid two"><label>Customer name<input id="counterCustomer" placeholder="Walk-in customer"></label><label>Payment<select id="counterPayment"><option value="cash">Cash</option><option value="online">Online / digital</option></select></label></div><div class="counterProducts">${productsCache.length?productsCache.map(p=>counterProductRow(p)).join(''):productsLoadError?`<div class="ordersEmpty ordersInlineError" role="alert">Counter catalog could not be loaded. Use Refresh to try again.<small>${h(productsLoadError)}</small></div>`:'<div class="ordersEmpty">Create active products in Catalog first.</div>'}</div><label>Order note<textarea id="counterNote" rows="2" placeholder="No onions, extra sauce…"></textarea></label><div class="orderCreateActions"><button class="createOrderPrimary" data-counter-submit type="submit">Create order</button><button type="button" class="counterChoiceButton" data-live-edit hidden>Edit draft manually</button><button class="createOrderPrimary" data-counter-reviewed type="button" hidden>I checked existing Orders</button></div><div data-counter-refresh-status role="status"></div><button type="button" class="counterChoiceButton" data-counter-reload hidden>Discard draft and reload catalog</button><div id="counterMessage" class="avatarHint" role="status" aria-live="polite"></div></form></section>`}
 function counterOrderItems(f,{includeEmpty=false}={}){
   return [...f.querySelectorAll('[data-counter-product]')].map(i=>{
     const row=i.closest('.counterProduct'),variant=row.querySelector('[data-counter-variant]');
@@ -345,6 +382,16 @@ function bindCounterForm(){
   const f=document.getElementById('counterOrderForm');if(!f)return;
   const operation=orderOperation(f),catalog=productsCache,field=id=>f.querySelector('#'+id);
   const panel=f.parentElement?.querySelector('[data-live-counter]');
+  const markEdited=()=>{f.counterEdited=true;};
+  for(const element of [f,panel]){
+    element?.addEventListener('input',markEdited);
+    element?.addEventListener('change',markEdited);
+  }
+  f.querySelector('[data-counter-reload]').onclick=()=>{
+    if(!orderOperationCurrent(operation)||!f.counterCatalogChanged)return;
+    if(!confirm('Discard this counter order draft and reload the current catalog?'))return;
+    invalidateOrders();void renderMerchantOrders(true,true);
+  };
   const editLive=f.querySelector('[data-live-edit]');
   function unlockVoiceReview(){
     if(!f.liveOrderQuote)return;
@@ -360,9 +407,9 @@ function bindCounterForm(){
   };
 
   if(panel)void import('./merchant-live-order-call.js').then(({bindLiveCall})=>{
-    if(!orderOperationCurrent(operation))return;
-    bindLiveCall({panel,businessId:operation.businessId,api:oapi,current:()=>orderOperationCurrent(operation),
-      canStart:()=>!counterIntent&&!counterHistoryReviewRequired&&!f.counterOrderAcknowledged&&!f.liveOrderQuote&&
+    if(!orderOperationCurrent(operation,true))return;
+    bindLiveCall({panel,businessId:operation.businessId,api:oapi,current:()=>orderOperationCurrent(operation,true),
+      canStart:()=>!f.counterCatalogChanged&&!counterIntent&&!counterHistoryReviewRequired&&!f.counterOrderAcknowledged&&!f.liveOrderQuote&&
         !counterOrderItems(f).length&&!field('counterCustomer').value.trim()&&!field('counterNote').value.trim()&&field('counterPayment').value==='cash',
       apply:signed=>{
         if(!orderOperationCurrent(operation))return;
@@ -392,6 +439,7 @@ function bindCounterForm(){
     if(!orderOperationCurrent(operation)||counterIntent||counterHistoryReviewRequired||f.counterOrderAcknowledged)return;
     const add=event.target.closest('[data-counter-add-line]');
     if(add){
+      markEdited();
       const product=catalog.find(p=>(p.source_kind||'product')+':'+p.id===add.dataset.counterAddLine);
       if(product)add.closest('.counterProduct').insertAdjacentHTML('afterend',counterProductRow(product,{additional:true}));
       return;
@@ -400,7 +448,7 @@ function bindCounterForm(){
   };
   f.onsubmit=async e=>{
     e.preventDefault();reconcileCounterOwner();
-    if(!orderOperationCurrent(operation)||f.counterOrderAcknowledged||counterHistoryReviewRequired)return;
+    if(!orderOperationCurrent(operation)||f.counterOrderAcknowledged||f.counterCatalogChanged||counterHistoryReviewRequired)return;
     let intent=counterIntentFor(operation);
     if(counterIntent&&!intent||intent?.pending)return;
     const msg=field('counterMessage');
@@ -506,12 +554,18 @@ async function decorate(detail){if(!ensureWorkspace()||!orderToken())return;cons
 function ordersVisible(){return Boolean(orderWorkspace&&!orderWorkspace.classList.contains('hidden'))}
 function refreshVisibleOrders(){
   if(document.hidden||!ordersVisible())return;
-  if(ordersMode==='merchant')renderMerchantOrders(false).catch(()=>{});
+  if(ordersMode==='merchant'){
+    const selected=selectedMerchantBusiness();
+    if(selected&&merchantBusinessId&&selected!==merchantBusinessId)reconcileOrderBusiness(selected);
+    else renderMerchantOrders(false).catch(()=>{});
+  }
   else if(ordersMode==='customer')renderCustomerOrders(false).catch(()=>{});
 }
 function reconcileOrderBusiness(id){
   if(ordersMode!=='merchant'||!ordersVisible()||!Number.isInteger(id)||id<1||id===merchantBusinessId||id===ordersRequest?.businessId)return;
-  invalidateOrders();merchantBusinessId=id;renderMerchantOrders().catch(()=>{});
+  invalidateOrders();merchantBusinessId=id;
+  if(document.hidden)orderWorkspace.innerHTML='';
+  else renderMerchantOrders().catch(()=>{});
 }
 function observe(){
   window.addEventListener?.('beforeunload',event=>{reconcileCounterOwner();if(counterIntent||counterHistoryReviewRequired){event.preventDefault();event.returnValue=''}});
@@ -526,7 +580,10 @@ function observe(){
   },{passive:true});
   document.addEventListener('abl:feature-workspace',e=>{if(ordersMode&&e.detail?.workspaceId!=='ordersWorkspace')invalidateOrders({leave:true})},{passive:true});
   document.addEventListener('abl:auth-expired',()=>{forgetCounterIntent();invalidateOrders({leave:true})},{passive:true});
-  document.addEventListener('visibilitychange',()=>{if(!ordersMode)return;if(document.hidden)invalidateOrders();else refreshVisibleOrders()},{passive:true});
+  document.addEventListener('visibilitychange',()=>{if(!ordersMode)return;if(document.hidden){
+    if(openCounterDraft()&&!ordersMutation){ordersRequest=null;closeOrderModal();}
+    else invalidateOrders();
+  }else refreshVisibleOrders()},{passive:true});
 }
 
 async function boot(){ensureWorkspace();observe();await decorate(window.BusinessLifeProfileState)}
