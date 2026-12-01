@@ -32,3 +32,5 @@
 
 [data-live-counter][hidden], [data-live-counter] [hidden] {display:none!important}
 [data-live-counter] input, [data-live-counter] textarea, [data-live-counter] select {min-width:0;max-width:100%;box-sizing:border-box}
+
+#merchantAgentsWorkspace [hidden]{display:none!important}

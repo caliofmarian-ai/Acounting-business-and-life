@@ -56,7 +56,7 @@ test('all Merchant destination modules expose the action expected by shell routi
 });
 
 test('active workspace synchronization still targets the reserved shell buttons',()=>{
-  assert.match(shell,/const FEATURE_LAUNCHERS=\{ordersWorkspace:'ordersQuickButton',marketWorkspace:'marketQuickButton',supWorkspace:'supQuickButton',deliveryWorkspace:'deliveryQuickButton'\}/);
+  assert.match(shell,/const FEATURE_LAUNCHERS=\{merchantAgentsWorkspace:'merchantAgentsButton',ordersWorkspace:'ordersQuickButton',marketWorkspace:'marketQuickButton',supWorkspace:'supQuickButton',deliveryWorkspace:'deliveryQuickButton'\}/);
   assert.match(shell,/button\.classList\.toggle\('active',active\)/);
   assert.match(shell,/button\.setAttribute\('aria-current','page'\)/);
 });

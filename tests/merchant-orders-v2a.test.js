@@ -85,7 +85,7 @@ test('Merchant Orders has a retryable full-workspace load error',()=>{
 });
 
 test('Orders module exposes stable open actions for the Merchant Today shell',()=>{
-  assert.match(ui,/window\.BusinessLifeOrders=Object\.freeze\(\{openMerchantOrders,openCustomerOrders,closeOrders\}\)/);
+  assert.match(ui,/window\.BusinessLifeOrders=Object\.freeze\(\{openMerchantOrders,openMerchantAgents,openCustomerOrders,closeOrders\}\)/);
 });
 
 

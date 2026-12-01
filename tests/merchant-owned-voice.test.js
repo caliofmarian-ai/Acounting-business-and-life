@@ -114,3 +114,32 @@ test('own agent streams PCM both ways, replaces the complete draft and cannot sa
     tool('bad',2,'create_order');await tick();assert.equal(up.sent.at(-1).is_error,true);assert.equal(quantities.length,2);
   }finally{client.close();}
 });
+
+test('voice catalog lookup returns only available names and base prices and never changes the draft',async()=>{
+  const up=new Socket(),client=new Socket();
+  let active=true;
+  const catalog=[
+    {name:'Fish Soup',available:true,selling_price:'35.00',unit_cost:8},
+    {name:'Hot soup',available:false,selling_price:22},
+    {name:'Cold soup',available:true,active:false,selling_price:30}
+  ];
+  bridgeOwnedVoice(client,up,{catalog:[],validate:async()=>{if(!active)throw Error('Disconnected')},
+    readCatalog:async()=>catalog,apply:()=>assert.fail('Catalog lookup attempted a draft mutation')});
+  try{
+    up.event({type:'conversation_initiation_metadata',conversation_initiation_metadata_event:{
+      user_input_audio_format:'pcm_16000',agent_output_audio_format:'pcm_24000'}});
+    function search(tool_call_id){
+      up.event({type:'client_tool_call',client_tool_call:{tool_call_id,tool_name:'find_catalog_items',parameters:{query:'SoUP'}}});
+    }
+    search('search-one');await tick();
+    assert.deepEqual(JSON.parse(up.sent.at(-1).result).items,[{name:'Fish Soup',base_price_php:35}]);
+    active=false;search('search-two');await tick();
+    assert.equal(up.sent.at(-1).is_error,true);
+    assert.ok(!up.sent.at(-1).result.includes('Fish Soup'));
+    const count=up.sent.length;
+    search('search-one');await tick();
+    assert.equal(up.sent.length,count);
+    assert.equal(up.readyState,3);
+    assert.equal(client.sent.some(event=>event.type==='draft'),false);
+  }finally{client.close();}
+});

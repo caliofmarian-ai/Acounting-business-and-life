@@ -17,7 +17,7 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
     button.disabled=!!run||saving||!callable();
     connectionArea.hidden=!own;
     billing.textContent=own
-      ? 'Starting a call shares microphone audio, product names and order details with your ElevenLabs agent. ElevenLabs bills your account under your plan. Business & Life credits used: 0.'
+      ? 'Starting a call shares microphone audio, catalog names and prices, and order details with your ElevenLabs agent. ElevenLabs bills your account under your plan. Business & Life credits used: 0.'
       : (platformEnabled?'Starting a call shares microphone audio, product names and order details with OpenAI.':'Business & Life calling is currently unavailable. You can connect your own agent or enter the order below.');
     connectionName.textContent=connection?'Connected to '+connection.agent_name:ownedAvailable?'Connect your private ElevenLabs agent for this business.':'Agent connections are temporarily unavailable.';
     form.hidden=!!connection||!ownedAvailable;
@@ -26,6 +26,10 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
     disconnect.disabled=saving||!!run;
   };
   if(provider){
+    const lookup=panel.querySelector('[data-catalog-tool]');
+    if(lookup)lookup.value=JSON.stringify({type:'client',name:'find_catalog_items',expects_response:true,
+      description:'Look up available products and their base prices in PHP for the current business.',
+      parameters:{type:'object',required:['query'],properties:{query:{type:'string',description:'Part of a product name. Use an empty string to list the first available items.'}}}},null,2);
     panel.querySelector('[data-tool]').value=JSON.stringify({type:'client',name:'set_pickup_draft',
       description:'Propose the complete unpaid pickup order after each change. Speak the returned PHP total. Only the merchant can save the order.',
       expects_response:true,parameters:{type:'object',required:['order_json'],properties:{order_json:{type:'string',
@@ -149,6 +153,8 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
   const dispose=()=>{hangup();clearDraft();document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',dispose);observer.disconnect();};
   const hide=()=>{if(document.hidden && run)hangup('Call ended.');};
   const observer=new MutationObserver(()=>{if(!panel.isConnected||!current())dispose();});observer.observe(document.body,{childList:true,subtree:true});
+  const workspace=panel.closest?.('.ordersWorkspace');
+  if(workspace)observer.observe(workspace,{attributes:true,attributeFilter:['class'],childList:true,subtree:true});
   document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',dispose);
   async function changeConnection(action){
     if(saving||run||!visible()||!external())return;
@@ -172,12 +178,20 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
     disconnect.onclick=()=>void changeConnection('disconnect');
     provider.onchange=()=>{hangup();clearDraft();form.reset();message('');refresh();};
   }
+  const notice=panel.parentElement?.querySelector('[data-agent-status]');
   void api(path+'?business_id='+businessId).then(data=>{
-    if(!panel.isConnected||!current()||(!data.eligible&&!data.enabled))return;
+    if(!panel.isConnected||!current())return;
+    if(!data.eligible&&!data.enabled){
+      if(notice)notice.textContent='Voice agents are unavailable for this Merchant profile.';
+      return;
+    }
+    if(notice)notice.hidden=true;
     platformEnabled=data.enabled===true;ownedAvailable=data.owned_available===true;connection=data.connection||null;
     if(provider && connection)provider.value='elevenlabs';
     refresh();if(!provider)button.disabled=!platformEnabled;
     panel.hidden=false;
-  }).catch(()=>{});
+  }).catch(()=>{
+    if(notice&&panel.isConnected&&current())notice.textContent='Could not check the connection. Use Refresh to try again.';
+  });
   return dispose;
 }

@@ -84,6 +84,9 @@ function restoreAppBackRoute(route){
   }
   if(route.kind==='feature-workspace'){
     showActiveWorkspace();
+    if(route.workspaceId==='merchantAgentsWorkspace'&&route.role==='merchant'){
+      return window.BusinessLifeOrders?.openMerchantAgents().then(()=>true)??false;
+    }
     return openFeatureWorkspace(route.workspaceId);
   }
   return false;
@@ -351,6 +354,7 @@ function openMerchantDestination(destination){
   if(destination==='recipesQuickButton')return openMerchantLocalDestination('Menu');
   if(destination==='profileSettings')return openProfileSettingsForRole('merchant');
   const action=destination==='ordersQuickButton'?window.BusinessLifeOrders?.openMerchantOrders
+    :destination==='merchantAgentsButton'?window.BusinessLifeOrders?.openMerchantAgents
     :destination==='catalogQuickButton'?window.BusinessLifeMarketplace?.openMerchantCatalog
     :destination==='marketQuickButton'?window.BusinessLifeMarketplace?.openMerchantStore
     :destination==='supQuickButton'?window.BusinessLifeSuppliers?.openMerchantProcurement
@@ -388,11 +392,12 @@ function ensureShellChrome() {
     nav.id='merchantWorkspaceNav';
     nav.className='merchantWorkspaceNav hidden';
     nav.setAttribute('aria-label','Merchant workspace navigation');
-    nav.innerHTML='<div id="merchantWorkspaceActions" class="merchantWorkspaceActions"><button id="merchantHomeButton" class="merchantWorkspaceButton merchantHomeButton active" type="button" data-merchant-nav="home" aria-current="page">Today</button><button id="ordersQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="orders">Orders</button><button id="catalogQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="catalog">Catalog</button><button id="merchantRecipesTopButton" class="merchantWorkspaceButton roleFinanceHidden" type="button" data-merchant-nav="recipes">Products &amp; recipes</button><button id="merchantStockTopButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="stock">Stock</button><button id="merchantMoneyTopButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="money">Money</button><details id="merchantBusinessTools" class="merchantBusinessTools"><summary class="merchantWorkspaceButton">Business tools</summary><div class="merchantBusinessToolsMenu"><button id="marketQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="storefront">Storefront</button><button id="supQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="suppliers">Suppliers</button><button id="deliveryQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="delivery">Delivery</button><button id="profileSettingsQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="settings">Settings</button></div></details></div><span class="merchantWorkspaceLoading" role="status">Preparing Merchant menu…</span>';
+    nav.innerHTML='<div id="merchantWorkspaceActions" class="merchantWorkspaceActions"><button id="merchantHomeButton" class="merchantWorkspaceButton merchantHomeButton active" type="button" data-merchant-nav="home" aria-current="page">Today</button><button id="ordersQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="orders">Orders</button><button id="merchantAgentsButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="agents">AI agents</button><button id="catalogQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="catalog">Catalog</button><button id="merchantRecipesTopButton" class="merchantWorkspaceButton roleFinanceHidden" type="button" data-merchant-nav="recipes">Products &amp; recipes</button><button id="merchantStockTopButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="stock">Stock</button><button id="merchantMoneyTopButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="money">Money</button><details id="merchantBusinessTools" class="merchantBusinessTools"><summary class="merchantWorkspaceButton">Business tools</summary><div class="merchantBusinessToolsMenu"><button id="marketQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="storefront">Storefront</button><button id="supQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="suppliers">Suppliers</button><button id="deliveryQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="delivery">Delivery</button><button id="profileSettingsQuickButton" class="merchantWorkspaceButton" type="button" data-merchant-nav="settings">Settings</button></div></details></div><span class="merchantWorkspaceLoading" role="status">Preparing Merchant menu…</span>';
     shell.querySelector('.topbar')?.insertAdjacentElement('afterend',nav);
     const merchantDesktopRoutes={
       merchantHomeButton:'merchantHome',
       ordersQuickButton:'ordersQuickButton',
+      merchantAgentsButton:'merchantAgentsButton',
       catalogQuickButton:'catalogQuickButton',
       merchantRecipesTopButton:'recipesQuickButton',
       merchantStockTopButton:'stockQuickButton',
@@ -1040,8 +1045,8 @@ function showMerchantWorkspace() {
   else document.getElementById('viewDashboard')?.classList.remove('hidden');
 }
 
-const FEATURE_WORKSPACE_IDS=['ordersWorkspace','marketWorkspace','servicesWorkspace','supWorkspace','deliveryWorkspace','profileMoneyWorkspace','profileSettingsWorkspace'];
-const FEATURE_LAUNCHERS={ordersWorkspace:'ordersQuickButton',marketWorkspace:'marketQuickButton',supWorkspace:'supQuickButton',deliveryWorkspace:'deliveryQuickButton'};
+const FEATURE_WORKSPACE_IDS=['ordersWorkspace','merchantAgentsWorkspace','marketWorkspace','servicesWorkspace','supWorkspace','deliveryWorkspace','profileMoneyWorkspace','profileSettingsWorkspace'];
+const FEATURE_LAUNCHERS={merchantAgentsWorkspace:'merchantAgentsButton',ordersWorkspace:'ordersQuickButton',marketWorkspace:'marketQuickButton',supWorkspace:'supQuickButton',deliveryWorkspace:'deliveryQuickButton'};
 function syncFeatureLauncherState(activeWorkspaceId=null){
   const catalog=document.getElementById('catalogQuickButton');
   if(catalog){catalog.classList.remove('active');catalog.removeAttribute('aria-current')}
