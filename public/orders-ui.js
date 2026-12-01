@@ -1,6 +1,8 @@
 import {orderReceivableAmount,ordersReceivableTotal} from './orders-receivable-view.js';
 const ORDER_PROGRESS=['accepted','preparing','ready','completed'];
 let orderMe=null,orderWorkspace=null,productsCache=[],productsLoadError='',directSaleInventory=[],directSaleInventoryError='',merchantBusinessId=null,ordersMode=null;
+let agentWorkspace=false;
+const workspaceId=()=>agentWorkspace?'merchantAgentsWorkspace':'ordersWorkspace';
 // Request authority is kept in memory. In particular, the opaque session marker
 // must never be copied into browser storage, markup, URLs or diagnostic output.
 let ordersViewEpoch=0,ordersRenderEpoch=0,ordersRequest=null,ordersOwner=null,orderModalEpoch=0,orderModalPreviousOverflow=null,ordersMutation=null;
@@ -113,7 +115,7 @@ function clearOrderPickers(){productsCache=[];productsLoadError='';directSaleInv
 function invalidateOrders({leave=false}={}){
   reconcileCounterOwner();counterIntentView=null;
   ordersViewEpoch++;ordersRequest=null;ordersMutation=null;clearOrderPickers();closeOrderModal();
-  if(leave){ordersMode=null;ordersOwner=null;merchantBusinessId=null;if(orderWorkspace){orderWorkspace.classList.add('hidden');orderWorkspace.innerHTML=''}}
+  if(leave){agentWorkspace=false;ordersMode=null;ordersOwner=null;merchantBusinessId=null;if(orderWorkspace){orderWorkspace.classList.add('hidden');orderWorkspace.innerHTML=''}}
 }
 function selectedMerchantBusiness(){
   const cached=window.BusinessLifeAccounting?.getState?.(),id=Number(cached?.role==='merchant'?cached.activeBusinessId:null);
@@ -144,7 +146,8 @@ function readOrders(mode,showLoading,force,load){
   ordersRequest=request;
   if(showLoading){
     ordersRenderEpoch++;
-    orderWorkspace.innerHTML=header(mode==='merchant'?'Orders':'My Orders',mode==='merchant'?'Customer orders for the selected business':'Preparation, payment and pickup status in one place')+'<div class="ordersEmpty" role="status">Loading orders…</div>';
+    orderWorkspace.innerHTML=(agentWorkspace?header('AI agents','Merchant workspace'):header(mode==='merchant'?'Orders':'My Orders',mode==='merchant'?'Customer orders for the selected business':'Preparation, payment and pickup status in one place'))+
+      '<div class="ordersEmpty" role="status">'+(agentWorkspace?'Loading agent workspace…':'Loading orders…')+'</div>';
     // Loading replaces the header too: keep Back usable and let repeated
     // Refresh clicks reuse this in-flight read rather than launch another.
     bindHeader(()=>mode==='merchant'?renderMerchantOrders(true):renderCustomerOrders(true));
@@ -163,7 +166,8 @@ async function oapi(path,options={}){const headers={'Content-Type':'application/
 function toast(msg){let t=document.getElementById('roleToast');if(t){t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2600)}else alert(msg)}
 function ensureWorkspace(){
   const shell=document.getElementById('shell');if(!shell)return false;
-  if(!document.getElementById('ordersWorkspace')){orderWorkspace=document.createElement('section');orderWorkspace.id='ordersWorkspace';orderWorkspace.className='ordersWorkspace hidden';const top=shell.querySelector('.topbar');top?.insertAdjacentElement('afterend',orderWorkspace)}else orderWorkspace=document.getElementById('ordersWorkspace');
+  const id=workspaceId();
+  if(!document.getElementById(id)){orderWorkspace=document.createElement('section');orderWorkspace.id=id;orderWorkspace.className='ordersWorkspace hidden';const top=shell.querySelector('.topbar');top?.insertAdjacentElement('afterend',orderWorkspace)}else orderWorkspace=document.getElementById(id);
   if(!document.getElementById('orderModalBackdrop')){const m=document.createElement('div');m.id='orderModalBackdrop';m.className='orderModalBackdrop hidden';m.innerHTML='<div id="orderModal" class="orderModal"></div>';document.body.appendChild(m);m.onclick=e=>{if(e.target===m)closeOrderModal()}}
   return true;
 }
@@ -221,15 +225,20 @@ async function resolveMerchantBusiness(request){
 function ordersLoadError(error,mode='merchant'){
   ordersRenderEpoch++;
   const message=error?.message||'Orders could not be loaded.';
-  orderWorkspace.innerHTML=header(mode==='merchant'?'Orders':'My Orders',mode==='merchant'?'Customer orders for the selected business':'Preparation, payment and pickup status in one place')+`<section class="ordersEmpty ordersLoadError" role="alert"><strong>We couldn’t load Orders</strong><p>${h(message)}</p><button type="button" class="primaryAction" data-orders-retry>Try again</button></section>`;
+  const title=agentWorkspace?'AI agents':mode==='merchant'?'Orders':'My Orders';
+  orderWorkspace.innerHTML=header(title,mode==='merchant'?'Selected Merchant business':'Preparation, payment and pickup status')+`<section class="ordersEmpty ordersLoadError" role="alert"><strong>We couldn’t load ${title}</strong><p>${h(message)}</p><button type="button" class="primaryAction" data-orders-retry>Try again</button></section>`;
   const retry=()=>mode==='merchant'?renderMerchantOrders(true,true):renderCustomerOrders(true,true);
   bindHeader(retry);orderWorkspace.querySelector('[data-orders-retry]')?.addEventListener('click',retry);
 }
-async function openMerchantOrders(){
+function openMerchantOrders(){return openMerchantWorkspace(false)}
+function openMerchantAgents(){return openMerchantWorkspace(true)}
+async function openMerchantWorkspace(agents){
+  if(!validOrderIdentity(orderIdentity(),'merchant'))return;
   if(ordersMode==='merchant'&&ordersMutation&&orderViewCurrent(ordersMutation))return;
-  if(ordersMode==='merchant'&&ordersRequest&&orderReadCurrent(ordersRequest))return ordersRequest.promise;
-  invalidateOrders({leave:true});ordersMode='merchant';ordersOwner=orderIdentity();if(!validOrderIdentity(ordersOwner,ordersMode)||!ensureWorkspace())return;
-  if(!window.BusinessLifeShell?.openFeatureWorkspace?.('ordersWorkspace')){hideBase();orderWorkspace.classList.remove('hidden')}
+  if(ordersMode==='merchant'&&agents===agentWorkspace&&ordersRequest&&orderReadCurrent(ordersRequest))return ordersRequest.promise;
+  invalidateOrders({leave:true});agentWorkspace=agents;ordersMode='merchant';ordersOwner=orderIdentity();
+  if(!ensureWorkspace())return;
+  if(!window.BusinessLifeShell?.openFeatureWorkspace?.(workspaceId())){hideBase();orderWorkspace.classList.remove('hidden')}
   await renderMerchantOrders()
 }
 async function loadProducts(businessId){
@@ -242,6 +251,19 @@ async function loadDirectSaleInventory(businessId){
 }
 function renderMerchantOrders(showLoading=true,force=false){return readOrders('merchant',showLoading,force,async request=>{
     const businessId=await resolveMerchantBusiness(request);if(businessId==null||!orderReadCurrent(request))return;
+    if(agentWorkspace){
+      const products=await loadProducts(businessId);
+      if(!orderReadCurrent(request))return;
+      if(products.error)throw new Error(products.error);
+      productsCache=products.items;
+      const business=window.BusinessLifeProfileState?.snapshot?.businesses?.find(row=>Number(row.id)===businessId);
+      const name=business?.name||('Business #'+businessId);
+      ordersRenderEpoch++;
+      orderWorkspace.innerHTML=header('AI agents','Merchant · '+name)+counterForm(true);
+      bindHeader(()=>renderMerchantOrders(true,true));
+      bindCounterForm();
+      return;
+    }
     const [orders,products,inventory]=await Promise.all([
       oapi(`/api/orders/merchant/list?business_id=${encodeURIComponent(businessId)}`),
       loadProducts(businessId),loadDirectSaleInventory(businessId)
@@ -311,9 +333,9 @@ function counterProductRow(p,{additional=false}={}){
   const remove=additional?'<button type="button" class="counterChoiceButton" data-counter-remove-line>Remove this line</button>':'';
   return `<div class="counterProduct" data-counter-key="${h(key)}"><div><strong>${h(p.name)}</strong><small>${h(p.category)} • ${php(p.selling_price)}${p.published===false?' · Private':''}${p.available===false?' · '+h(nice(p.blocked_reason||'unavailable')):''}</small>${variants}${modifiers}${choices}${remove}</div><input type="number" min="0" step="1" value="0" data-counter-product="${p.id}" data-counter-source="${h(source)}" aria-label="Quantity for ${h(p.name)}" ${p.available===false?'disabled':''}></div>`
 }
-function liveVoicePanel(){
-  return `<section data-live-counter hidden class="orderCreateGrid"><h3>Live voice order</h3>
-    <label>Voice agent<select data-provider><option value="platform">Business &amp; Life agent</option><option value="elevenlabs">Use my own agent · ElevenLabs</option></select></label>
+function liveVoicePanel(ownedOnly=false){
+  return `<section data-live-counter hidden class="orderCreateGrid"><h3>${ownedOnly?'Talk to your agent':'Live voice order'}</h3>
+    <label>Voice agent<select data-provider>${ownedOnly?'':'<option value="platform">Business &amp; Life agent</option>'}<option value="elevenlabs">Use my own agent · ElevenLabs</option></select></label>
     <p data-billing></p>
     <div data-connection hidden class="orderCreateGrid">
       <p data-connection-name></p>
@@ -332,7 +354,11 @@ function liveVoicePanel(){
     <div class="orderCreateActions"><button type="button" class="counterChoiceButton" data-start disabled>Start voice call</button><button type="button" class="counterChoiceButton" data-mute aria-pressed="false" hidden>Mute</button><button type="button" class="counterChoiceButton" data-stop hidden>End call</button></div>
     <p role="status" aria-live="polite"></p><p data-summary></p><button type="button" class="counterChoiceButton" data-review hidden>Review this order</button></section>`
 }
-function counterForm(){return `<section class="orderCreateCard"><h2>+ New counter order</h2><p>Create a present/walk-in order without leaving the Merchant workspace. Active private Catalog items are available here.</p>${liveVoicePanel()}<form id="counterOrderForm" class="orderCreateGrid"><div class="orderCreateGrid two"><label>Customer name<input id="counterCustomer" placeholder="Walk-in customer"></label><label>Payment<select id="counterPayment"><option value="cash">Cash</option><option value="online">Online / digital</option></select></label></div><div class="counterProducts">${productsCache.length?productsCache.map(p=>counterProductRow(p)).join(''):productsLoadError?`<div class="ordersEmpty ordersInlineError" role="alert">Counter catalog could not be loaded. Use Refresh to try again.<small>${h(productsLoadError)}</small></div>`:'<div class="ordersEmpty">Create active products in Catalog first.</div>'}</div><label>Order note<textarea id="counterNote" rows="2" placeholder="No onions, extra sauce…"></textarea></label><div class="orderCreateActions"><button class="createOrderPrimary" data-counter-submit type="submit">Create order</button><button type="button" class="counterChoiceButton" data-live-edit hidden>Edit draft manually</button><button class="createOrderPrimary" data-counter-reviewed type="button" hidden>I checked existing Orders</button></div><div id="counterMessage" class="avatarHint" role="status" aria-live="polite"></div></form></section>`}
+function counterForm(ownedOnly=false){
+  const intro=ownedOnly
+    ? '<h2>Pickup order assistant</h2><p>Your agent can read this business’s catalog, prepare a pickup order and check its total in pesos. Review the draft here before you create the order.</p><p data-agent-status role="status">Checking your agent connection…</p>'
+    : '<h2>+ New counter order</h2><p>Create a present/walk-in order without leaving the Merchant workspace. Active private Catalog items are available here.</p>';
+  return `<section class="orderCreateCard">${intro}${liveVoicePanel(ownedOnly)}<form id="counterOrderForm" class="orderCreateGrid" ${ownedOnly&&!counterIntent&&!counterHistoryReviewRequired?'hidden':''}><div class="orderCreateGrid two"><label>Customer name<input id="counterCustomer" placeholder="Walk-in customer"></label><label>Payment<select id="counterPayment"><option value="cash">Cash</option><option value="online">Online / digital</option></select></label></div><div class="counterProducts">${productsCache.length?productsCache.map(p=>counterProductRow(p)).join(''):productsLoadError?`<div class="ordersEmpty ordersInlineError" role="alert">Counter catalog could not be loaded. Use Refresh to try again.<small>${h(productsLoadError)}</small></div>`:'<div class="ordersEmpty">Create active products in Catalog first.</div>'}</div><label>Order note<textarea id="counterNote" rows="2" placeholder="No onions, extra sauce…"></textarea></label><div class="orderCreateActions"><button class="createOrderPrimary" data-counter-submit type="submit">Create order</button><button type="button" class="counterChoiceButton" data-live-edit hidden>Edit draft manually</button><button class="createOrderPrimary" data-counter-reviewed type="button" hidden>I checked existing Orders</button></div><div id="counterMessage" class="avatarHint" role="status" aria-live="polite"></div></form></section>`}
 function counterOrderItems(f,{includeEmpty=false}={}){
   return [...f.querySelectorAll('[data-counter-product]')].map(i=>{
     const row=i.closest('.counterProduct'),variant=row.querySelector('[data-counter-variant]');
@@ -368,7 +394,8 @@ function bindCounterForm(){
         if(!orderOperationCurrent(operation))return;
         const lines=signed.quote.line_items;
         const products=lines.map(l=>catalog.find(p=>p.source_kind===l.source_kind&&Number(p.id)===l.product_id));
-        if(products.some(p=>!p)){field('counterMessage').textContent='Catalog changed. Refresh Orders.';return;}
+        if(products.some(p=>!p)){panel.querySelector('[role=status]').textContent='Catalog changed. Refresh and prepare a new draft.';return;}
+        f.hidden=false;
         restoreCounterInstruction(f,{instruction:{fields:{customer:signed.quote.customer_name,payment:'cash',note:''},
           products,additional:products.map(()=>false),items:lines}});
         f.liveOrderQuote=signed;
@@ -378,7 +405,7 @@ function bindCounterForm(){
         field('counterMessage').textContent='Reviewed total: '+php(signed.quote.total_centavos/100)+' · Pickup · Cash · Unpaid';
         f.querySelector('[data-counter-submit]')?.focus();
       }});
-  }).catch(()=>{});
+  }).catch(()=>{const notice=f.parentElement?.querySelector('[data-agent-status]');if(notice)notice.textContent='Voice controls could not load. Use Refresh to try again.'});
   const retained=counterIntentFor(operation);
   counterIntentView={form:f,operation,intent:retained};
   syncCounterIntentControls(f,operation,retained,{restore:Boolean(retained)});
@@ -524,11 +551,11 @@ function observe(){
   document.addEventListener('abl:business-workspace-changed',e=>{
     if(e.detail?.role==='merchant'&&orderIdentity().role==='merchant')reconcileOrderBusiness(selectedMerchantBusiness());
   },{passive:true});
-  document.addEventListener('abl:feature-workspace',e=>{if(ordersMode&&e.detail?.workspaceId!=='ordersWorkspace')invalidateOrders({leave:true})},{passive:true});
+  document.addEventListener('abl:feature-workspace',e=>{if(ordersMode&&e.detail?.workspaceId!==workspaceId())invalidateOrders({leave:true})},{passive:true});
   document.addEventListener('abl:auth-expired',()=>{forgetCounterIntent();invalidateOrders({leave:true})},{passive:true});
   document.addEventListener('visibilitychange',()=>{if(!ordersMode)return;if(document.hidden)invalidateOrders();else refreshVisibleOrders()},{passive:true});
 }
 
 async function boot(){ensureWorkspace();observe();await decorate(window.BusinessLifeProfileState)}
-window.BusinessLifeOrders=Object.freeze({openMerchantOrders,openCustomerOrders,closeOrders});
+window.BusinessLifeOrders=Object.freeze({openMerchantOrders,openMerchantAgents,openCustomerOrders,closeOrders});
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();

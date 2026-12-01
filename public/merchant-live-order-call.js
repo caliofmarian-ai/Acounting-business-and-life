@@ -149,6 +149,8 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
   const dispose=()=>{hangup();clearDraft();document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',dispose);observer.disconnect();};
   const hide=()=>{if(document.hidden && run)hangup('Call ended.');};
   const observer=new MutationObserver(()=>{if(!panel.isConnected||!current())dispose();});observer.observe(document.body,{childList:true,subtree:true});
+  const workspace=panel.closest?.('.ordersWorkspace');
+  if(workspace)observer.observe(workspace,{attributes:true,attributeFilter:['class'],childList:true,subtree:true});
   document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',dispose);
   async function changeConnection(action){
     if(saving||run||!visible()||!external())return;
@@ -172,12 +174,20 @@ export function bindLiveCall({panel,businessId,current,canStart,apply,api}) {
     disconnect.onclick=()=>void changeConnection('disconnect');
     provider.onchange=()=>{hangup();clearDraft();form.reset();message('');refresh();};
   }
+  const notice=panel.parentElement?.querySelector('[data-agent-status]');
   void api(path+'?business_id='+businessId).then(data=>{
-    if(!panel.isConnected||!current()||(!data.eligible&&!data.enabled))return;
+    if(!panel.isConnected||!current())return;
+    if(!data.eligible&&!data.enabled){
+      if(notice)notice.textContent='Voice agents are unavailable for this Merchant profile.';
+      return;
+    }
+    if(notice)notice.hidden=true;
     platformEnabled=data.enabled===true;ownedAvailable=data.owned_available===true;connection=data.connection||null;
     if(provider && connection)provider.value='elevenlabs';
     refresh();if(!provider)button.disabled=!platformEnabled;
     panel.hidden=false;
-  }).catch(()=>{});
+  }).catch(()=>{
+    if(notice&&panel.isConnected&&current())notice.textContent='Could not check the connection. Use Refresh to try again.';
+  });
   return dispose;
 }

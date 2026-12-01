@@ -57,7 +57,7 @@ function browser({business=1,account=6,role='merchant',known=true,applicationSou
   const state={account,role,business,session:'in-memory-test-session-A',authenticated:true,known};
   const window={crypto:{randomUUID},addEventListener(name,callback){if(!events.has(name))events.set(name,[]);events.get(name).push(callback)},ABLSession:{authenticated:()=>state.authenticated,csrfToken:()=>state.session},
     BusinessLifeAccounting:{getState:()=>({role:state.role,activeBusinessId:state.known?state.business:null,businesses:[{id:1},{id:2}]})},
-    BusinessLifeShell:{openFeatureWorkspace(){board.classList.remove('hidden');emit('abl:feature-workspace',{workspaceId:'ordersWorkspace',activeRole:state.role});return true},showActiveWorkspace(){}}};
+    BusinessLifeShell:{openFeatureWorkspace(workspaceId){document.getElementById(workspaceId).classList.remove('hidden');emit('abl:feature-workspace',{workspaceId,activeRole:state.role});return true},showActiveWorkspace(){}}};
   function profile(patch={}){window.BusinessLifeProfileState={surface:'profile',activeRole:state.role,accountId:state.account,navigationEpoch:1,snapshot:{account:{id:state.account},businesses:[{id:1},{id:2}]},...patch}}
   function emit(name,detail){for(const callback of events.get(name)||[])callback({detail})}
   profile();const calls=[];
