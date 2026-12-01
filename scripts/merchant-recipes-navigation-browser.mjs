@@ -63,7 +63,7 @@ try{
    assert.equal(await recipes.isVisible(),allowed,domain+' recipe eligibility');
    const visible=await nav.locator('#merchantWorkspaceActions > button:visible').allTextContents();
    if(allowed){
-    assert.deepEqual(visible,['Today','Orders','Catalog','Products & recipes','Stock','Money']);
+    assert.deepEqual(visible,['Today','Orders','AI agents','Catalog','Products & recipes','Stock','Money']);
     assert.equal(await nav.locator('button:visible').first().evaluate(b=>getComputedStyle(b).borderTopWidth),'1px','same outlined button treatment');
     await recipes.press('Enter');
     assert.equal(await page.locator('#viewMenu').isVisible(),true);
@@ -93,7 +93,7 @@ try{
     await nav.getByRole('button',{name:'Today',exact:true}).click();
     await page.getByRole('button',{name:'Quick Sale',exact:true}).click();assert.equal(await page.locator('#viewSell').isVisible(),true);
    }else{
-    assert.deepEqual(visible,['Today','Orders','Catalog','Stock','Money']);
+    assert.deepEqual(visible,['Today','Orders','AI agents','Catalog','Stock','Money']);
     assert.equal(await nav.getByRole('button',{name:'Money',exact:true}).isVisible(),true);
    }
    await nav.locator('#merchantBusinessTools summary').click();
