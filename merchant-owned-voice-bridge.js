@@ -37,18 +37,37 @@ export function bridgeOwnedVoice(client,up,auth) {
   async function handleTool(call) {
     const id=call?.tool_call_id;
     if(typeof id!=='string'||!id||id.length>200)return end('Invalid agent tool reference.');
-    if(results.has(id)){const cached=results.get(id);if(cached)send(up,cached);return;}
+    if(results.has(id)){
+      const cached=results.get(id);
+      if(!cached)return;
+      try{await auth.validate();}catch{return end('Merchant connection changed.');}
+      if(!ended)send(up,cached);
+      return;
+    }
     if(results.size>=30)return end('Call limit reached. Review the draft.');
     results.set(id,null);
     const reply=(value,is_error)=>{
       const result={type:'client_tool_result',tool_call_id:id,result:JSON.stringify(value),is_error};
       results.set(id,result);if(!ended)send(up,result);
     };
-    if(call.tool_name!=='set_pickup_draft'||toolBusy)return reply({message:'Only one complete pickup draft can be checked at a time.'},true);
+    const catalogSearch=call.tool_name==='find_catalog_items';
+    if(!catalogSearch&&call.tool_name!=='set_pickup_draft')return reply({message:'This action is unavailable.'},true);
+    if(toolBusy)return reply({message:'Wait for the current request to finish.'},true);
     toolBusy=true;
     try {
       await auth.validate();
       if(ended)return;
+      if(catalogSearch){
+        const query=call.parameters?.query;
+        if(typeof query!=='string'||query.length>100)return reply({message:'Supply a product name of up to 100 characters.'},true);
+        const products=await auth.readCatalog();
+        await auth.validate();
+        if(ended)return;
+        const needle=query.trim().toLowerCase();
+        const matches=products.filter(p=>p.active!==false&&p.available===true&&p.name.toLowerCase().includes(needle));
+        const items=matches.slice(0,8).map(p=>({name:p.name,base_price_php:p.selling_price==null?null:Number(p.selling_price)}));
+        return reply({items,more:matches.length>items.length,note:'Base prices in PHP. Check the draft total for selected variants and extras.'},false);
+      }
       const updated=await auth.apply(null,draftTurn(call.parameters));
       await auth.validate();
       if(ended)return;
@@ -59,7 +78,9 @@ export function bridgeOwnedVoice(client,up,auth) {
       if(!signed)return reply({question:updated.question||'Clarify the items and submit the full order again.'},true);
       return reply({customer:signed.quote.customer_name,items:updated.draft.lines.map(row=>({name:row.name,quantity:row.quantity,variant:row.variant_name,options:row.modifier_names})),
         total_php:signed.quote.total_centavos/100,status:'Unpaid pickup draft. The merchant must tap Create order.'},false);
-    } catch {send(client,{type:'draft',signed:null,clarify:true,question:'Please repeat the full order with the product names and quantities.'});
+    } catch {
+      if(catalogSearch)return reply({message:'The current catalog could not be read.'},true);
+      send(client,{type:'draft',signed:null,clarify:true,question:'Please repeat the full order with the product names and quantities.'});
       reply({message:'Order could not be verified. Ask for clarification.'},true);
     }finally{toolBusy=false;}
   }
@@ -73,7 +94,7 @@ export function bridgeOwnedVoice(client,up,auth) {
         outputRate=pcmRate(meta.agent_output_audio_format);
         if(!outputRate||meta.user_input_audio_format!=='pcm_16000')return end('Use PCM 16 kHz microphone input and PCM output on your agent.');
         ready=true;
-        send(up,{type:'contextual_update',text:'For this session, propose the whole unpaid pickup order with set_pickup_draft after each change. Read back the verified PHP total. Only the merchant can save. Available catalog names, variants and options: '+JSON.stringify(auth.catalog)});
+        send(up,{type:'contextual_update',text:'For this session, propose the whole unpaid pickup order with set_pickup_draft after each change. Read back the verified PHP total. Only the merchant can save. If find_catalog_items is configured, use it for current product availability and base prices. Available catalog names, variants and options: '+JSON.stringify(auth.catalog)});
         return send(client,{type:'ready',outputRate});
       }
       if(!ready)return;

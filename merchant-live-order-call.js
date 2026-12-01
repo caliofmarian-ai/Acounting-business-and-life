@@ -136,7 +136,7 @@ export function installLiveOrderRoutes(app, {db, requireMerchant, catalogForBusi
       timer.unref();
       tickets.set(ticket, {
         ctx, catalog:names, provider, preview:env.APP_ENV==='qa',
-        ...(external ? {callUrl:()=>owned.callUrl(ctx,connectionId)} : {key:env.OPENAI_API_KEY.trim(),take:()=>reserveLivePilot(db,pilot)}),
+        ...(external ? {callUrl:()=>owned.callUrl(ctx,connectionId),readCatalog:()=>catalogForBusiness(id)} : {key:env.OPENAI_API_KEY.trim(),take:()=>reserveLivePilot(db,pilot)}),
         validate: async () => {
           const fresh = await context(req, id);
           if (fresh.sessionId !== ctx.sessionId || fresh.accountId !== ctx.accountId) throw fail(403, 'Shift changed.');

@@ -206,3 +206,66 @@ test('opening a modal during a status POST cannot release its lock or permit a p
   await b.context.merchantAction('cancel',10,false);await b.context.merchantAction('payment',10,false);await b.context.renderMerchantOrders(true,true);assert.equal(b.calls.length,4);assert.equal(b.backdrop.classList.contains('hidden'),true);
   b.respond(post,{});await flush();await b.boardResponse(b.calls.slice(4),'AFTER START');await mutation;assert.match(b.board.innerHTML,/AFTER START/);
 });
+
+test('Orders refresh updates the board and preserves an unsent counter order on return',async()=>{
+  const b=browser();await ready(b);
+  const form=fillCounter(b);
+  for(const listener of form.listeners.input)listener();
+  const catalog=b.globals().productsCache;
+  const refresh=b.board.querySelector('[data-orders-refresh]').onclick();
+  await flush();
+  await b.boardResponse(b.pending(),'UPDATED',{products:catalog});
+  await refresh;
+  assert.equal(b.document.getElementById('counterOrderForm'),form);
+  assert.match(b.board.querySelector('.ordersBoard').innerHTML,/UPDATED/);
+  assert.equal(form.querySelector('#counterNote').value,'Test note');
+  b.document.hidden=true;b.emit('visibilitychange');
+  b.document.hidden=false;b.emit('visibilitychange');await flush();
+  await b.boardResponse(b.pending(),'RETURNED',{products:catalog});
+  assert.equal(b.document.getElementById('counterOrderForm'),form);
+  assert.match(b.board.querySelector('.ordersBoard').innerHTML,/RETURNED/);
+  assert.equal(form.querySelector('[data-counter-product]').value,'1');
+  assert.equal(form.querySelector('[data-counter-submit]').disabled,false);
+  assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
+});
+
+test('a failed refresh keeps the draft, a changed catalog prevents submitting stale selections',async()=>{
+  const b=browser();await ready(b);
+  const form=fillCounter(b);
+  for(const listener of form.listeners.change)listener();
+  const refresh=async(label,opts)=>{
+    const task=b.board.querySelector('[data-orders-refresh]').onclick();
+    await flush();await b.boardResponse(b.pending(),label,opts);await task;
+  };
+  await refresh('OFFLINE',{status:503});
+  assert.match(form.querySelector('[data-counter-refresh-status]').textContent,/couldn’t refresh/);
+  assert.equal(b.document.getElementById('counterOrderForm'),form);
+  await refresh('CHANGED',{});
+  assert.equal(form.querySelector('[data-counter-submit]').disabled,true);
+  assert.equal(form.querySelector('[data-counter-reload]').hidden,false);
+  await form.onsubmit(submit);
+  assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
+  b.document.hidden=true;b.emit('visibilitychange');await b.switchBusiness(2);
+  assert.equal(b.document.getElementById('counterOrderForm'),null);
+  b.document.hidden=false;b.emit('visibilitychange');await flush();
+  await b.boardResponse(b.pending(),'BUSINESS TWO');
+  assert.equal(b.document.getElementById('counterCustomer').value,'');
+  assert.match(b.board.innerHTML,/BUSINESS TWO/);
+});
+
+test('private agent setup alone stays in its original form and disappears on a session change',async()=>{
+  const b=browser();await ready(b);
+  const panel=b.board.querySelector('[data-live-counter]');
+  const provider=panel.querySelector('[data-provider]'),agent=panel.querySelector('[name="agent"]');
+  provider.value='elevenlabs';agent.value='synthetic-agent-id';
+  for(const listener of panel.listeners.change)listener();
+  const catalog=b.globals().productsCache;
+  b.document.hidden=true;b.emit('visibilitychange');
+  b.document.hidden=false;b.emit('visibilitychange');await flush();
+  await b.boardResponse(b.pending(),'RETURNED',{products:catalog});
+  assert.equal(b.board.querySelector('[data-live-counter]'),panel);
+  assert.equal(provider.value,'elevenlabs');assert.equal(agent.value,'synthetic-agent-id');
+  b.state.session='replacement-fixture-session';b.emit('abl:profile-state');
+  assert.equal(b.board.querySelector('[data-live-counter]'),null);
+  assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
+});
