@@ -521,9 +521,14 @@ async function merchantAction(action,id,due,operation=orderOperation()){
 function openOrderModal(){orderModalEpoch++;const backdrop=document.getElementById('orderModalBackdrop');if(backdrop?.classList.contains('hidden'))orderModalPreviousOverflow=document.body.style.overflow;backdrop?.classList.remove('hidden');document.body.style.overflow='hidden';return orderModalEpoch}
 function closeOrderModal(){orderModalEpoch++;const backdrop=document.getElementById('orderModalBackdrop');if(backdrop&&!backdrop.classList.contains('hidden')&&orderModalPreviousOverflow!==null)document.body.style.overflow=orderModalPreviousOverflow;orderModalPreviousOverflow=null;backdrop?.classList.add('hidden')}
 function orderModalCurrent(operation,epoch,form){return orderOperationCurrent(operation)&&epoch===orderModalEpoch&&document.getElementById(form.id)===form&&!document.getElementById('orderModalBackdrop')?.classList.contains('hidden')}
+async function refreshAfterBackgroundedBoardWrite(operation,message){
+  if(!operation.backgroundedWithDraft||!orderOperationCurrent(operation))return;
+  toast(message);
+  await renderMerchantOrders(false,true);
+}
 function openPaymentModal(id,operation=orderOperation()){
   if(!orderOperationCurrent(operation)||(ordersMutation&&orderViewCurrent(ordersMutation)&&!ordersMutation.modal))return;
-  operation={...operation,modal:true};
+  operation={...operation,modal:true,boardStatus:true};
   const m=document.getElementById('orderModal');
   m.innerHTML=`<h2>Record received payment</h2><form id="orderPaymentForm" class="orderModalForm"><label>Amount ₱<input id="orderPayAmount" type="number" min="0.01" step="0.01" required></label><label>Received into<select id="orderPayAccount"><option value="cash">Cash</option><option value="gcash">GCash</option><option value="bank">Bank</option><option value="other">Other</option></select></label><label>Reference (optional)<input id="orderPayRef" placeholder="GCash reference, receipt…"></label><div class="orderModalMessage" id="orderModalMessage"></div><div class="orderModalButtons"><button class="cancelModal" type="button">Cancel</button><button class="saveModal">Confirm received</button></div></form>`;
   const epoch=openOrderModal(),form=m.querySelector('#orderPaymentForm'),field=id=>form.querySelector('#'+id),current=()=>orderModalCurrent(operation,epoch,form);
@@ -533,14 +538,19 @@ function openPaymentModal(id,operation=orderOperation()){
     e.preventDefault();if(!current()||!beginOrderMutation(operation))return;
     try{
       await oapi(`/api/orders/merchant/${id}/payment`,{method:'POST',body:JSON.stringify({amount:Number(field('orderPayAmount').value),account:field('orderPayAccount').value,provider_reference:field('orderPayRef').value})});
-      endOrderMutation(operation);if(!current())return;
+      endOrderMutation(operation);
+      if(!current())return await refreshAfterBackgroundedBoardWrite(operation,'Payment recorded.');
       closeOrderModal();toast('Payment recorded.');await renderMerchantOrders(false,true)
-    }catch(err){if(current())field('orderModalMessage').textContent=err.message}finally{endOrderMutation(operation)}
+    }catch(err){
+      endOrderMutation(operation);
+      if(current())field('orderModalMessage').textContent=err.message;
+      else await refreshAfterBackgroundedBoardWrite(operation,err.message);
+    }finally{endOrderMutation(operation)}
   }
 }
 function openCancelModal(id,operation=orderOperation()){
   if(!orderOperationCurrent(operation)||(ordersMutation&&orderViewCurrent(ordersMutation)&&!ordersMutation.modal))return;
-  operation={...operation,modal:true};
+  operation={...operation,modal:true,boardStatus:true};
   const m=document.getElementById('orderModal');
   m.innerHTML=`<h2>Cancel order</h2><form id="orderCancelForm" class="orderModalForm"><label>Reason<textarea id="orderCancelReason" rows="3" required placeholder="Why is this order being cancelled?"></textarea></label><div class="orderModalMessage" id="orderModalMessage"></div><div class="orderModalButtons"><button class="cancelModal" type="button">Keep order</button><button class="saveModal" style="background:#c7484a">Cancel order</button></div></form>`;
   const epoch=openOrderModal(),form=m.querySelector('#orderCancelForm'),field=id=>form.querySelector('#'+id),current=()=>orderModalCurrent(operation,epoch,form);
@@ -549,9 +559,14 @@ function openCancelModal(id,operation=orderOperation()){
     e.preventDefault();if(!current()||!beginOrderMutation(operation))return;
     try{
       await oapi(`/api/orders/merchant/${id}/cancel`,{method:'POST',body:JSON.stringify({reason:field('orderCancelReason').value})});
-      endOrderMutation(operation);if(!current())return;
+      endOrderMutation(operation);
+      if(!current())return await refreshAfterBackgroundedBoardWrite(operation,'Order cancelled and stock reversed if needed.');
       closeOrderModal();toast('Order cancelled and stock reversed if needed.');await renderMerchantOrders(false,true)
-    }catch(err){if(current())field('orderModalMessage').textContent=err.message}finally{endOrderMutation(operation)}
+    }catch(err){
+      endOrderMutation(operation);
+      if(current())field('orderModalMessage').textContent=err.message;
+      else await refreshAfterBackgroundedBoardWrite(operation,err.message);
+    }finally{endOrderMutation(operation)}
   }
 }
 

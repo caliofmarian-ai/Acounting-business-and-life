@@ -259,6 +259,42 @@ for(const completesHidden of [false,true])for(const fails of [false,true])test(
     assert.deepEqual(b.calls.filter(c=>c.options.method==='POST'),[post]);
   });
 
+for(const action of ['payment','cancel'])for(const completesHidden of [false,true])for(const fails of [false,true])test(
+  `Orders keeps a separate draft when a ${action} ${fails?'fails':'succeeds'} ${completesHidden?'in the background':'after returning'}`,async()=>{
+    const b=browser();await ready(b);
+    const draft=fillCounter(b),catalog=b.globals().productsCache;
+    draft.querySelector('[data-counter-product]').value='3';
+    for(const listener of draft.listeners.input)listener();
+    await b.context.merchantAction(action,9,false);
+    if(action==='payment'){
+      const detail=b.calls.at(-1);detail.done=true;
+      b.respond(detail,{outstanding_amount:1,payment_method:'cash'});await flush();
+    }else b.document.getElementById('orderCancelReason').value='Synthetic cancellation';
+    const modal=b.document.getElementById(action==='payment'?'orderPaymentForm':'orderCancelForm');
+    const update=modal.onsubmit(submit);await flush();
+    const post=b.calls.at(-1),before=b.calls.length;
+    assert.equal(post.path,`/api/orders/merchant/9/${action}`);
+    b.document.hidden=true;b.emit('visibilitychange');
+    assert.equal(b.backdrop.classList.contains('hidden'),true);
+    const complete=()=>{post.done=true;b.respond(post,fails?{error:'Could not update order'}:{},fails?409:200)};
+    if(completesHidden){complete();await update;assert.equal(b.calls.length,before)}
+    b.document.hidden=false;b.emit('visibilitychange');await flush();
+    if(!completesHidden){
+      const duplicate=b.context.merchantAction('start',9,false);
+      assert.equal(b.calls.length,before,'returning must not unlock writes or read a pre-update board');
+      await duplicate;
+      complete();await flush();
+    }
+    const reads=b.pending();
+    assert.equal(reads.length,3,'refresh the board after the modal write settles');
+    await b.boardResponse(reads,'RETURNED WITH DRAFT',{products:catalog});await update;
+    assert.equal(b.document.getElementById('counterOrderForm'),draft);
+    assert.equal(draft.querySelector('[data-counter-product]').value,'3');
+    assert.equal(draft.querySelector('#counterNote').value,'Test note');
+    assert.match(b.board.querySelector('.ordersBoard').innerHTML,/RETURNED WITH DRAFT/);
+    assert.deepEqual(b.calls.filter(c=>c.options.method==='POST'),[post]);
+  });
+
 for(const transition of ['business','session'])test(
   `Orders discards the draft and ignores the old status update when the ${transition} changes in the background`,async()=>{
     const b=browser();await ready(b);
