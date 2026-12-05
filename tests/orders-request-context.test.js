@@ -206,3 +206,153 @@ test('opening a modal during a status POST cannot release its lock or permit a p
   await b.context.merchantAction('cancel',10,false);await b.context.merchantAction('payment',10,false);await b.context.renderMerchantOrders(true,true);assert.equal(b.calls.length,4);assert.equal(b.backdrop.classList.contains('hidden'),true);
   b.respond(post,{});await flush();await b.boardResponse(b.calls.slice(4),'AFTER START');await mutation;assert.match(b.board.innerHTML,/AFTER START/);
 });
+
+test('Orders refresh updates the board and preserves an unsent counter order on return',async()=>{
+  const b=browser();await ready(b);
+  const form=fillCounter(b);
+  for(const listener of form.listeners.input)listener();
+  const catalog=b.globals().productsCache;
+  const refresh=b.board.querySelector('[data-orders-refresh]').onclick();
+  await flush();
+  await b.boardResponse(b.pending(),'UPDATED',{products:catalog});
+  await refresh;
+  assert.equal(b.document.getElementById('counterOrderForm'),form);
+  assert.match(b.board.querySelector('.ordersBoard').innerHTML,/UPDATED/);
+  assert.equal(form.querySelector('#counterNote').value,'Test note');
+  b.document.hidden=true;b.emit('visibilitychange');
+  b.document.hidden=false;b.emit('visibilitychange');await flush();
+  await b.boardResponse(b.pending(),'RETURNED',{products:catalog});
+  assert.equal(b.document.getElementById('counterOrderForm'),form);
+  assert.match(b.board.querySelector('.ordersBoard').innerHTML,/RETURNED/);
+  assert.equal(form.querySelector('[data-counter-product]').value,'1');
+  assert.equal(form.querySelector('[data-counter-submit]').disabled,false);
+  assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
+});
+
+for(const completesHidden of [false,true])for(const fails of [false,true])test(
+  `Orders keeps a separate unsent draft when a status update ${fails?'fails':'succeeds'} ${completesHidden?'in the background':'after returning'}`,async()=>{
+    const b=browser();await ready(b);
+    const form=fillCounter(b),quantity=form.querySelector('[data-counter-product]'),catalog=b.globals().productsCache;
+    quantity.value='3';
+    for(const listener of form.listeners.input)listener();
+    const update=b.context.merchantAction('start',9,false);await flush();
+    const post=b.calls.at(-1);
+    assert.equal(post.path,'/api/orders/merchant/9/start');
+    b.document.hidden=true;b.emit('visibilitychange');
+    const complete=()=>{post.done=true;b.respond(post,fails?{error:'Could not update order'}:{},fails?409:200)};
+    if(completesHidden){complete();await update;assert.equal(b.calls.length,4,'no refresh while hidden')}
+    b.document.hidden=false;b.emit('visibilitychange');await flush();
+    if(!completesHidden){
+      const duplicate=b.context.merchantAction('start',9,false);
+      assert.equal(b.calls.length,4,'returning must not unlock writes or read a pre-update board');
+      await duplicate;
+      complete();await flush();
+    }
+    const reads=b.pending();
+    assert.equal(reads.length,3,'refresh the board once using the current business');
+    await b.boardResponse(reads,'RETURNED WITH DRAFT',{products:catalog});await update;
+    assert.equal(b.document.getElementById('counterOrderForm'),form);
+    assert.equal(form.querySelector('[data-counter-product]').value,'3');
+    assert.equal(form.querySelector('#counterNote').value,'Test note');
+    assert.equal(form.querySelector('[data-counter-submit]').disabled,false);
+    assert.match(b.board.querySelector('.ordersBoard').innerHTML,/RETURNED WITH DRAFT/);
+    assert.deepEqual(b.calls.filter(c=>c.options.method==='POST'),[post]);
+  });
+
+for(const action of ['payment','cancel'])for(const completesHidden of [false,true])for(const fails of [false,true])test(
+  `Orders keeps a separate draft when a ${action} ${fails?'fails':'succeeds'} ${completesHidden?'in the background':'after returning'}`,async()=>{
+    const b=browser();await ready(b);
+    const draft=fillCounter(b),catalog=b.globals().productsCache;
+    draft.querySelector('[data-counter-product]').value='3';
+    for(const listener of draft.listeners.input)listener();
+    await b.context.merchantAction(action,9,false);
+    if(action==='payment'){
+      const detail=b.calls.at(-1);detail.done=true;
+      b.respond(detail,{outstanding_amount:1,payment_method:'cash'});await flush();
+    }else b.document.getElementById('orderCancelReason').value='Synthetic cancellation';
+    const modal=b.document.getElementById(action==='payment'?'orderPaymentForm':'orderCancelForm');
+    const update=modal.onsubmit(submit);await flush();
+    const post=b.calls.at(-1),before=b.calls.length;
+    assert.equal(post.path,`/api/orders/merchant/9/${action}`);
+    b.document.hidden=true;b.emit('visibilitychange');
+    assert.equal(b.backdrop.classList.contains('hidden'),true);
+    const complete=()=>{post.done=true;b.respond(post,fails?{error:'Could not update order'}:{},fails?409:200)};
+    if(completesHidden){complete();await update;assert.equal(b.calls.length,before)}
+    b.document.hidden=false;b.emit('visibilitychange');await flush();
+    if(!completesHidden){
+      const duplicate=b.context.merchantAction('start',9,false);
+      assert.equal(b.calls.length,before,'returning must not unlock writes or read a pre-update board');
+      await duplicate;
+      complete();await flush();
+    }
+    const reads=b.pending();
+    assert.equal(reads.length,3,'refresh the board after the modal write settles');
+    await b.boardResponse(reads,'RETURNED WITH DRAFT',{products:catalog});await update;
+    assert.equal(b.document.getElementById('counterOrderForm'),draft);
+    assert.equal(draft.querySelector('[data-counter-product]').value,'3');
+    assert.equal(draft.querySelector('#counterNote').value,'Test note');
+    assert.match(b.board.querySelector('.ordersBoard').innerHTML,/RETURNED WITH DRAFT/);
+    assert.deepEqual(b.calls.filter(c=>c.options.method==='POST'),[post]);
+  });
+
+for(const transition of ['business','session'])test(
+  `Orders discards the draft and ignores the old status update when the ${transition} changes in the background`,async()=>{
+    const b=browser();await ready(b);
+    const form=fillCounter(b);
+    for(const listener of form.listeners.input)listener();
+    const update=b.context.merchantAction('start',9,false);await flush();
+    const post=b.calls.at(-1);
+    b.document.hidden=true;b.emit('visibilitychange');
+    if(transition==='business')await b.switchBusiness(2);
+    else {b.state.session='in-memory-test-session-B';b.emit('abl:profile-state',b.window.BusinessLifeProfileState)}
+    post.done=true;b.respond(post,{});await update;
+    assert.equal(b.calls.length,4,'the old result must not start another read');
+    assert.equal(b.toast.textContent,'');
+    b.document.hidden=false;b.emit('visibilitychange');
+    const reopened=await b.open();
+    await b.boardResponse(reopened.batch,'NEW CONTEXT');await reopened.task;
+    const next=b.document.getElementById('counterOrderForm');
+    assert.ok(next);assert.notEqual(next,form);
+    assert.notEqual(next.querySelector('#counterNote').value,'Test note');
+  });
+
+test('a failed refresh keeps the draft, a changed catalog prevents submitting stale selections',async()=>{
+  const b=browser();await ready(b);
+  const form=fillCounter(b);
+  for(const listener of form.listeners.change)listener();
+  const refresh=async(label,opts)=>{
+    const task=b.board.querySelector('[data-orders-refresh]').onclick();
+    await flush();await b.boardResponse(b.pending(),label,opts);await task;
+  };
+  await refresh('OFFLINE',{status:503});
+  assert.match(form.querySelector('[data-counter-refresh-status]').textContent,/couldn’t refresh/);
+  assert.equal(b.document.getElementById('counterOrderForm'),form);
+  await refresh('CHANGED',{});
+  assert.equal(form.querySelector('[data-counter-submit]').disabled,true);
+  assert.equal(form.querySelector('[data-counter-reload]').hidden,false);
+  await form.onsubmit(submit);
+  assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
+  b.document.hidden=true;b.emit('visibilitychange');await b.switchBusiness(2);
+  assert.equal(b.document.getElementById('counterOrderForm'),null);
+  b.document.hidden=false;b.emit('visibilitychange');await flush();
+  await b.boardResponse(b.pending(),'BUSINESS TWO');
+  assert.equal(b.document.getElementById('counterCustomer').value,'');
+  assert.match(b.board.innerHTML,/BUSINESS TWO/);
+});
+
+test('private agent setup alone stays in its original form and disappears on a session change',async()=>{
+  const b=browser();await ready(b);
+  const panel=b.board.querySelector('[data-live-counter]');
+  const provider=panel.querySelector('[data-provider]'),agent=panel.querySelector('[name="agent"]');
+  provider.value='elevenlabs';agent.value='synthetic-agent-id';
+  for(const listener of panel.listeners.change)listener();
+  const catalog=b.globals().productsCache;
+  b.document.hidden=true;b.emit('visibilitychange');
+  b.document.hidden=false;b.emit('visibilitychange');await flush();
+  await b.boardResponse(b.pending(),'RETURNED',{products:catalog});
+  assert.equal(b.board.querySelector('[data-live-counter]'),panel);
+  assert.equal(provider.value,'elevenlabs');assert.equal(agent.value,'synthetic-agent-id');
+  b.state.session='replacement-fixture-session';b.emit('abl:profile-state');
+  assert.equal(b.board.querySelector('[data-live-counter]'),null);
+  assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
+});
