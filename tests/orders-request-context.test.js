@@ -229,6 +229,57 @@ test('Orders refresh updates the board and preserves an unsent counter order on 
   assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
 });
 
+for(const completesHidden of [false,true])for(const fails of [false,true])test(
+  `Orders keeps a separate unsent draft when a status update ${fails?'fails':'succeeds'} ${completesHidden?'in the background':'after returning'}`,async()=>{
+    const b=browser();await ready(b);
+    const form=fillCounter(b),quantity=form.querySelector('[data-counter-product]'),catalog=b.globals().productsCache;
+    quantity.value='3';
+    for(const listener of form.listeners.input)listener();
+    const update=b.context.merchantAction('start',9,false);await flush();
+    const post=b.calls.at(-1);
+    assert.equal(post.path,'/api/orders/merchant/9/start');
+    b.document.hidden=true;b.emit('visibilitychange');
+    const complete=()=>{post.done=true;b.respond(post,fails?{error:'Could not update order'}:{},fails?409:200)};
+    if(completesHidden){complete();await update;assert.equal(b.calls.length,4,'no refresh while hidden')}
+    b.document.hidden=false;b.emit('visibilitychange');await flush();
+    if(!completesHidden){
+      const duplicate=b.context.merchantAction('start',9,false);
+      assert.equal(b.calls.length,4,'returning must not unlock writes or read a pre-update board');
+      await duplicate;
+      complete();await flush();
+    }
+    const reads=b.pending();
+    assert.equal(reads.length,3,'refresh the board once using the current business');
+    await b.boardResponse(reads,'RETURNED WITH DRAFT',{products:catalog});await update;
+    assert.equal(b.document.getElementById('counterOrderForm'),form);
+    assert.equal(form.querySelector('[data-counter-product]').value,'3');
+    assert.equal(form.querySelector('#counterNote').value,'Test note');
+    assert.equal(form.querySelector('[data-counter-submit]').disabled,false);
+    assert.match(b.board.querySelector('.ordersBoard').innerHTML,/RETURNED WITH DRAFT/);
+    assert.deepEqual(b.calls.filter(c=>c.options.method==='POST'),[post]);
+  });
+
+for(const transition of ['business','session'])test(
+  `Orders discards the draft and ignores the old status update when the ${transition} changes in the background`,async()=>{
+    const b=browser();await ready(b);
+    const form=fillCounter(b);
+    for(const listener of form.listeners.input)listener();
+    const update=b.context.merchantAction('start',9,false);await flush();
+    const post=b.calls.at(-1);
+    b.document.hidden=true;b.emit('visibilitychange');
+    if(transition==='business')await b.switchBusiness(2);
+    else {b.state.session='in-memory-test-session-B';b.emit('abl:profile-state',b.window.BusinessLifeProfileState)}
+    post.done=true;b.respond(post,{});await update;
+    assert.equal(b.calls.length,4,'the old result must not start another read');
+    assert.equal(b.toast.textContent,'');
+    b.document.hidden=false;b.emit('visibilitychange');
+    const reopened=await b.open();
+    await b.boardResponse(reopened.batch,'NEW CONTEXT');await reopened.task;
+    const next=b.document.getElementById('counterOrderForm');
+    assert.ok(next);assert.notEqual(next,form);
+    assert.notEqual(next.querySelector('#counterNote').value,'Test note');
+  });
+
 test('a failed refresh keeps the draft, a changed catalog prevents submitting stale selections',async()=>{
   const b=browser();await ready(b);
   const form=fillCounter(b);

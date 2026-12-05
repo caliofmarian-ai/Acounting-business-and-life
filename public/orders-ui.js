@@ -501,6 +501,7 @@ async function merchantAction(action,id,due,operation=orderOperation()){
   if(!orderOperationCurrent(operation))return;
   if(action==='payment')return openPaymentModal(id,operation);
   if(action==='cancel')return openCancelModal(id,operation);
+  operation={...operation,boardStatus:true};
   if(!beginOrderMutation(operation))return;
   try{
     if(action==='presence')await oapi(`/api/orders/merchant/${id}/confirm-presence`,{method:'POST',body:JSON.stringify({manual_confirmation:true})});
@@ -510,7 +511,12 @@ async function merchantAction(action,id,due,operation=orderOperation()){
     else if(action==='complete'){const allowCredit=due?confirm('This order still has an amount due. Complete it as customer credit/receivable?'):false;await oapi(`/api/orders/merchant/${id}/complete`,{method:'POST',body:JSON.stringify({allow_credit:allowCredit})})}
     endOrderMutation(operation);if(!orderOperationCurrent(operation))return;
     toast('Order updated.');await renderMerchantOrders(false,true)
-  }catch(e){if(orderOperationCurrent(operation))toast(e.data?.shortages?`${e.message}: ${e.data.shortages.map(s=>`${s.item} short ${Number(s.short).toFixed(2)}`).join(', ')}`:e.message)}finally{endOrderMutation(operation)}
+  }catch(e){
+    endOrderMutation(operation);
+    if(!orderOperationCurrent(operation))return;
+    toast(e.data?.shortages?`${e.message}: ${e.data.shortages.map(s=>`${s.item} short ${Number(s.short).toFixed(2)}`).join(', ')}`:e.message);
+    if(operation.backgroundedWithDraft)await renderMerchantOrders(false,true);
+  }finally{endOrderMutation(operation)}
 }
 function openOrderModal(){orderModalEpoch++;const backdrop=document.getElementById('orderModalBackdrop');if(backdrop?.classList.contains('hidden'))orderModalPreviousOverflow=document.body.style.overflow;backdrop?.classList.remove('hidden');document.body.style.overflow='hidden';return orderModalEpoch}
 function closeOrderModal(){orderModalEpoch++;const backdrop=document.getElementById('orderModalBackdrop');if(backdrop&&!backdrop.classList.contains('hidden')&&orderModalPreviousOverflow!==null)document.body.style.overflow=orderModalPreviousOverflow;orderModalPreviousOverflow=null;backdrop?.classList.add('hidden')}
@@ -581,8 +587,13 @@ function observe(){
   document.addEventListener('abl:feature-workspace',e=>{if(ordersMode&&e.detail?.workspaceId!=='ordersWorkspace')invalidateOrders({leave:true})},{passive:true});
   document.addEventListener('abl:auth-expired',()=>{forgetCounterIntent();invalidateOrders({leave:true})},{passive:true});
   document.addEventListener('visibilitychange',()=>{if(!ordersMode)return;if(document.hidden){
-    if(openCounterDraft()&&!ordersMutation){ordersRequest=null;closeOrderModal();}
-    else invalidateOrders();
+    const boardStatus=ordersMutation?.boardStatus&&orderOperationCurrent(ordersMutation,true);
+    if(openCounterDraft()&&(!ordersMutation||boardStatus)){
+      // The board write is independent of the unsent form. Keep it locked
+      // until it settles; returning early must not start a pre-write read.
+      if(boardStatus)ordersMutation.backgroundedWithDraft=true;
+      ordersRequest=null;closeOrderModal();
+    }else invalidateOrders();
   }else refreshVisibleOrders()},{passive:true});
 }
 
