@@ -271,9 +271,9 @@ function renderMerchantOrders(showLoading=true,force=false){return readOrders('m
       orderWorkspace.querySelector('.orderSummaryStrip').innerHTML=metrics;
       orderWorkspace.querySelector('.ordersBoard').innerHTML=board;
       bindMerchantActions();
-      const catalogChanged=Boolean(products.error)||JSON.stringify(products.items)!==JSON.stringify(productsCache);
-      draft.counterCatalogChanged=catalogChanged;
-      draft.querySelector('[data-counter-submit]').disabled=catalogChanged;
+      const catalogChanged=!products.error&&JSON.stringify(products.items)!==JSON.stringify(productsCache);
+      draft.counterCatalogBlocked=Boolean(products.error)||catalogChanged;
+      draft.querySelector('[data-counter-submit]').disabled=draft.counterCatalogBlocked;
       draft.querySelector('[data-counter-reload]').hidden=!catalogChanged;
       draft.querySelector('[data-counter-refresh-status]').textContent=products.error
         ?'Catalog could not be checked. Your draft is still here. Tap Refresh to try again.'
@@ -388,7 +388,7 @@ function bindCounterForm(){
     element?.addEventListener('change',markEdited);
   }
   f.querySelector('[data-counter-reload]').onclick=()=>{
-    if(!orderOperationCurrent(operation)||!f.counterCatalogChanged)return;
+    if(!orderOperationCurrent(operation)||f.querySelector('[data-counter-reload]').hidden)return;
     if(!confirm('Discard this counter order draft and reload the current catalog?'))return;
     invalidateOrders();void renderMerchantOrders(true,true);
   };
@@ -409,7 +409,7 @@ function bindCounterForm(){
   if(panel)void import('./merchant-live-order-call.js').then(({bindLiveCall})=>{
     if(!orderOperationCurrent(operation,true))return;
     bindLiveCall({panel,businessId:operation.businessId,api:oapi,current:()=>orderOperationCurrent(operation,true),
-      canStart:()=>!f.counterCatalogChanged&&!counterIntent&&!counterHistoryReviewRequired&&!f.counterOrderAcknowledged&&!f.liveOrderQuote&&
+      canStart:()=>!f.counterCatalogBlocked&&!counterIntent&&!counterHistoryReviewRequired&&!f.counterOrderAcknowledged&&!f.liveOrderQuote&&
         !counterOrderItems(f).length&&!field('counterCustomer').value.trim()&&!field('counterNote').value.trim()&&field('counterPayment').value==='cash',
       apply:signed=>{
         if(!orderOperationCurrent(operation))return;
@@ -448,7 +448,7 @@ function bindCounterForm(){
   };
   f.onsubmit=async e=>{
     e.preventDefault();reconcileCounterOwner();
-    if(!orderOperationCurrent(operation)||f.counterOrderAcknowledged||f.counterCatalogChanged||counterHistoryReviewRequired)return;
+    if(!orderOperationCurrent(operation)||f.counterOrderAcknowledged||f.counterCatalogBlocked||counterHistoryReviewRequired)return;
     let intent=counterIntentFor(operation);
     if(counterIntent&&!intent||intent?.pending)return;
     const msg=field('counterMessage');
