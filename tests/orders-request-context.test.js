@@ -369,3 +369,40 @@ test('private agent setup alone stays in its original form and disappears on a s
   assert.equal(b.board.querySelector('[data-live-counter]'),null);
   assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
 });
+
+test('opening visible Merchant Orders again refreshes the board and keeps the original draft until Back',async()=>{
+  const b=browser();await ready(b);
+  const catalog=Array.from(b.globals().productsCache),form=fillCounter(b);
+  for(const listener of form.listeners.input)listener();
+  const reopened=await b.open();
+  await b.boardResponse(reopened.batch,'SAME WORKSPACE',{products:catalog});await reopened.task;
+  assert.ok(b.document.getElementById('counterOrderForm')===form,'same workspace must retain the form');
+  assert.equal(form.querySelector('#counterNote').value,'Test note');
+  assert.match(b.board.querySelector('.ordersBoard').innerHTML,/SAME WORKSPACE/);
+  b.board.querySelector('[data-orders-back]').onclick();
+  const fresh=await b.open();await b.boardResponse(fresh.batch,'AFTER BACK',{products:catalog});await fresh.task;
+  assert.ok(b.document.getElementById('counterOrderForm')!==form);
+  assert.equal(b.document.getElementById('counterNote').value,'');
+  assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
+});
+
+for(const productsStatus of [200,503])test('failed Orders list still applies catalog result '+productsStatus,async()=>{
+  const b=browser();await ready(b);
+  const catalog=Array.from(b.globals().productsCache),form=fillCounter(b);
+  for(const listener of form.listeners.input)listener();
+  const refresh=b.board.querySelector('[data-orders-refresh]').onclick();await flush();
+  const batch=b.pending(),list=batch.find(call=>call.path.includes('/merchant/list?'));
+  await b.boardResponse([list],'BOARD FAILURE',{status:503});
+  await b.boardResponse(batch.filter(call=>call!==list),'UPDATED',{productsStatus});await refresh;
+  assert.ok(b.document.getElementById('counterOrderForm')===form);
+  assert.equal(form.querySelector('[data-counter-submit]').disabled,true);
+  assert.equal(form.querySelector('[data-counter-reload]').hidden,productsStatus===503);
+  const message=form.querySelector('[data-counter-refresh-status]').textContent;
+  assert.match(message,/couldn’t refresh Orders/);
+  assert.match(message,productsStatus===503?/Catalog could not be checked/:/catalog changed/);
+  const retry=b.board.querySelector('[data-orders-refresh]').onclick();await flush();
+  await b.boardResponse(b.pending(),'RECOVERED',{products:catalog});await retry;
+  assert.equal(form.querySelector('[data-counter-submit]').disabled,false);
+  assert.equal(form.querySelector('#counterNote').value,'Test note');
+  assert.equal(b.calls.some(c=>c.options.method==='POST'),false);
+});

@@ -232,6 +232,7 @@ function ordersLoadError(error,mode='merchant'){
 async function openMerchantOrders(){
   if(ordersMode==='merchant'&&ordersMutation&&orderViewCurrent(ordersMutation))return;
   if(ordersMode==='merchant'&&ordersRequest&&orderReadCurrent(ordersRequest))return ordersRequest.promise;
+  if(openCounterDraft()&&!document.hidden)return renderMerchantOrders(false);
   invalidateOrders({leave:true});ordersMode='merchant';ordersOwner=orderIdentity();if(!validOrderIdentity(ordersOwner,ordersMode)||!ensureWorkspace())return;
   if(!window.BusinessLifeShell?.openFeatureWorkspace?.('ordersWorkspace')){hideBase();orderWorkspace.classList.remove('hidden')}
   await renderMerchantOrders()
@@ -255,29 +256,40 @@ function openCounterDraft(){
     panel?.querySelector('[data-stop]')?.hidden===false;
   return (form.counterEdited||form.liveOrderQuote||voiceInProgress)?form:null;
 }
+function updateDraftCatalog(draft,products,boardFailed){
+  const catalogChanged=!products.error&&JSON.stringify(products.items)!==JSON.stringify(productsCache);
+  draft.counterCatalogBlocked=Boolean(products.error)||catalogChanged;
+  draft.querySelector('[data-counter-submit]').disabled=draft.counterCatalogBlocked;
+  draft.querySelector('[data-counter-reload]').hidden=!catalogChanged;
+  const catalogMessage=products.error
+    ?'Catalog could not be checked. Your draft is still here. Tap Refresh to try again.'
+    :catalogChanged?'The catalog changed. Review the current catalog before creating this order.':'';
+  const boardMessage=boardFailed?'We couldn’t refresh Orders.':'';
+  const retryMessage=boardFailed&&!products.error?'Your draft is still here. Tap Refresh to try again.':'';
+  draft.querySelector('[data-counter-refresh-status]').textContent=[boardMessage,catalogMessage,retryMessage].filter(Boolean).join(' ');
+}
 function renderMerchantOrders(showLoading=true,force=false){return readOrders('merchant',showLoading,force,async request=>{
     const businessId=await resolveMerchantBusiness(request);if(businessId==null||!orderReadCurrent(request))return;
-    const [orders,products,inventory]=await Promise.all([
-      oapi(`/api/orders/merchant/list?business_id=${encodeURIComponent(businessId)}`),
+    const [boardRead,products,inventory]=await Promise.all([
+      oapi(`/api/orders/merchant/list?business_id=${encodeURIComponent(businessId)}`).then(orders=>({orders}),error=>({error})),
       loadProducts(businessId),loadDirectSaleInventory(businessId)
     ]);
     if(!orderReadCurrent(request))return;
+    const draft=openCounterDraft();
+    if(draft)updateDraftCatalog(draft,products,Boolean(boardRead.error));
+    if(boardRead.error){
+      if(draft)return;
+      throw boardRead.error;
+    }
+    const orders=boardRead.orders;
     const active=orders.filter(o=>!['completed','cancelled'].includes(o.order_status));const due=ordersReceivableTotal(orders);
     const lanes=[['Waiting',['awaiting_customer_presence','awaiting_payment']],['Accepted',['accepted']],['Preparing',['preparing']],['Ready',['ready','handoff_to_delivery']]];
     const metrics=`<div class="orderSummaryMetric"><small>Active</small><strong>${active.length}</strong></div><div class="orderSummaryMetric"><small>Ready</small><strong>${orders.filter(o=>o.order_status==='ready').length}</strong></div><div class="orderSummaryMetric"><small>Receivable</small><strong>${php(due)}</strong></div>`;
     const board=`${lanes.map(([name,statuses])=>lane(name,orders.filter(o=>statuses.includes(o.order_status)))).join('')}`;
-    const draft=openCounterDraft();
     if(draft){
       orderWorkspace.querySelector('.orderSummaryStrip').innerHTML=metrics;
       orderWorkspace.querySelector('.ordersBoard').innerHTML=board;
       bindMerchantActions();
-      const catalogChanged=!products.error&&JSON.stringify(products.items)!==JSON.stringify(productsCache);
-      draft.counterCatalogBlocked=Boolean(products.error)||catalogChanged;
-      draft.querySelector('[data-counter-submit]').disabled=draft.counterCatalogBlocked;
-      draft.querySelector('[data-counter-reload]').hidden=!catalogChanged;
-      draft.querySelector('[data-counter-refresh-status]').textContent=products.error
-        ?'Catalog could not be checked. Your draft is still here. Tap Refresh to try again.'
-        :catalogChanged?'The catalog changed. Review the current catalog before creating this order.':'';
       const directCard=orderWorkspace.querySelector('.orderDirectSaleCard');
       if(directCard&&!directCard.open){
         directSaleInventory=inventory.items;directSaleInventoryError=inventory.error;
