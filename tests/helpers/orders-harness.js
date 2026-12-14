@@ -33,6 +33,7 @@ class Element{
   }
   get textContent(){return this._text+this.children.map(c=>c.textContent).join('')} set textContent(value){this._text=value;this.children=[]}
   get value(){if(this._value!==null)return this._value;if(this.tag==='select')return this.querySelector('option')?.value??'';return this.attrs.value??''} set value(value){this._value=String(value)}
+  get parentElement(){return this.parent??null}
   get selectedOptions(){return this.querySelectorAll('option').filter(x=>x.value===this.value)}
   matches(selector){if(selector.includes(','))return selector.split(',').some(part=>this.matches(part.trim()));if(selector.endsWith(':checked'))return this.attrs.checked!==undefined&&this.matches(selector.slice(0,-8));
     if(selector.startsWith('#'))return this.id===selector.slice(1);if(selector.startsWith('.'))return this.classList.contains(selector.slice(1));
